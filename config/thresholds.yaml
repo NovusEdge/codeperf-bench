@@ -15,3 +15,4 @@ targets:
   acc_2x: 0.80
   ece: 0.10
   p95_ms: 100
+novelty_max: 0.5
