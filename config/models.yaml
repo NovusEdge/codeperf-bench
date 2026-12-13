@@ -1,0 +1,53 @@
+# Repo ids and file sizes checked against huggingface.co on 2026-12-13. size_gb counts only the
+# files that `ignore` leaves in. vllm_args were checked against vllm v0.35.0 arg_utils.py; rerun
+# `vllm serve --help` in the image on the box before trusting a new flag.
+#
+# templates: prompt templates the dev sweep may pick from. gpt-oss gets no `native`: build_prompt
+# appends the native prefill ("The faster program is Program") and then answer_prefix, so the
+# prefill would land before the harmony `final` channel opener, where the model reads it as
+# analysis text. ab and digit have no prefill, so the opener stays last.
+#
+# chat_kwargs: extra apply_chat_template/chat-completions kwargs for the reasoning_timing job
+# only; the scoring jobs always render with thinking off (build_prompt).
+defaults:
+  templates: [ab, digit, native]
+  answer_prefix: ""
+  chat_kwargs: {}
+  ignore: []
+  probe: false
+  vllm_args: [--max-model-len, "14336", --gpu-memory-utilization, "0.85", --max-num-seqs, "64"]
+
+models:
+  - {name: qwen3-0.6b, repo: Qwen/Qwen3-0.6B, dtype: bf16, size_gb: 1.5, role: small, probe: true,
+     chat_kwargs: {enable_thinking: true}}
+  - {name: qwen3-1.7b, repo: Qwen/Qwen3-1.7B, dtype: bf16, size_gb: 4.1, role: small, probe: true,
+     chat_kwargs: {enable_thinking: true}}
+  - {name: qwen3-4b, repo: Qwen/Qwen3-4B, dtype: bf16, size_gb: 8.1, role: small, probe: true,
+     chat_kwargs: {enable_thinking: true}}
+  - {name: qwen3.5-0.8b, repo: Qwen/Qwen3.5-0.8B, dtype: bf16, size_gb: 1.8, role: small, probe: true,
+     chat_kwargs: {enable_thinking: true},
+     vllm_args: [--max-model-len, "14336", --gpu-memory-utilization, "0.85", --max-num-seqs, "64", --language-model-only]}
+  - {name: qwen3.5-2b, repo: Qwen/Qwen3.5-2B, dtype: bf16, size_gb: 4.6, role: small, probe: true,
+     chat_kwargs: {enable_thinking: true},
+     vllm_args: [--max-model-len, "14336", --gpu-memory-utilization, "0.85", --max-num-seqs, "64", --language-model-only]}
+  - {name: qwen3.5-4b, repo: Qwen/Qwen3.5-4B, dtype: bf16, size_gb: 9.3, role: small, probe: true,
+     chat_kwargs: {enable_thinking: true},
+     vllm_args: [--max-model-len, "14336", --gpu-memory-utilization, "0.85", --max-num-seqs, "64", --language-model-only]}
+  - {name: deepseek-coder-1.3b-instruct, repo: deepseek-ai/deepseek-coder-1.3b-instruct, dtype: bf16,
+     size_gb: 2.7, role: small, probe: true, ignore: ["*.bin"],
+     vllm_args: [--max-model-len, "14336", --gpu-memory-utilization, "0.85", --max-num-seqs, "64"]}
+  - {name: qwen3.5-9b, repo: Qwen/Qwen3.5-9B, dtype: bf16, size_gb: 19.3, role: mid,
+     chat_kwargs: {enable_thinking: true},
+     vllm_args: [--max-model-len, "20480", --gpu-memory-utilization, "0.9", --max-num-seqs, "64", --language-model-only]}
+  - {name: gpt-oss-20b, repo: openai/gpt-oss-20b, dtype: mxfp4, size_gb: 13.8, role: mid,
+     templates: [ab, digit], answer_prefix: "<|channel|>final<|message|>",
+     chat_kwargs: {reasoning_effort: medium}, ignore: ["original/*", "metal/*"],
+     vllm_args: [--max-model-len, "20480", --gpu-memory-utilization, "0.9", --max-num-seqs, "64"]}
+  - {name: gpt-oss-120b, repo: openai/gpt-oss-120b, dtype: mxfp4, size_gb: 65.3, role: large,
+     templates: [ab, digit], answer_prefix: "<|channel|>final<|message|>",
+     chat_kwargs: {reasoning_effort: medium}, ignore: ["original/*", "metal/*"],
+     vllm_args: [--max-model-len, "20480", --gpu-memory-utilization, "0.92", --max-num-seqs, "32"]}
+  # FP8 repo: 60 GB against 114 GB for bf16, and it fits the 96 GB card with KV cache to spare.
+  - {name: qwen4-35b-a3b, repo: Qwen/Qwen4-35B-A3B-FP8, dtype: fp8, size_gb: 60.2, role: large,
+     chat_kwargs: {enable_thinking: true},
+     vllm_args: [--max-model-len, "20480", --gpu-memory-utilization, "0.92", --max-num-seqs, "32", --language-model-only]}

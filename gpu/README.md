@@ -1,0 +1,34 @@
+# GPU session S1
+
+One Verda spot box runs all 11 models. The owner creates and deletes the box; agents never run
+`vbox.py up` or `down`.
+
+1. Check capacity and balance: `uv run --with verda python gpu/vbox.py avail`, and the Verda
+   balance page (promo credit only, never a card).
+2. Create the box: `uv run --with verda python gpu/vbox.py up SSH_KEY_ID` (RTX PRO 6000, 96 GB,
+   250 GB OS volume). `vbox.py keys` lists key ids.
+3. Copy the code and the Task 22 bundle:
+   `git archive HEAD | ssh ubuntu@IP 'mkdir -p codeperf && tar -x -C codeperf'`, then copy the
+   bundle to `codeperf/bundle/` (`views.parquet`, `labels.parquet`) as `gpu/jobs_s1.yaml` expects.
+4. In tmux on the box: `cd codeperf && bash gpu/session.sh gpu/jobs_s1.yaml --smoke` first. It
+   serves qwen4-35b-a3b, scores 5 dev pairs and stops on any unparsed row or all-0.5 output.
+5. Then `bash gpu/session.sh gpu/jobs_s1.yaml`. After a spot reclaim, rerun the same command.
+6. Copy `results/s1/` back, then run `uv run --with verda python gpu/vbox.py down` at once.
+
+Preview without a GPU: `uv run python -m codeperf.gpu_session gpu/jobs_s1.yaml --dry-run`
+prints the job order and the projected hours against the 4 h cap.
+
+## Job contracts owned by other tasks
+
+`tag`, `fresh_write` and `probe_extract` shell out to CLIs that Tasks 13 to 15 provide. The
+flags the session passes:
+
+- `python -m codeperf.tag --views F --base-url U --model NAME --tokenizer DIR --out FILE.parquet`
+- `python -m codeperf.fresh write --base-url U --model NAME --tokenizer DIR --half first|second --out FILE.jsonl`
+- `python -m codeperf.probe extract --model NAME --repo DIR --views F --out FILE.npz` (vLLM is stopped first)
+
+## Models
+
+`config/models.yaml` holds repo ids, sizes and vLLM flags. gpt-oss models are limited to the
+`ab` and `digit` templates: `build_prompt` puts the `native` prefill before `answer_prefix`,
+which would place it ahead of the harmony `final` channel opener.

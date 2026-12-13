@@ -1,0 +1,45 @@
+image: vllm/vllm-openai:v0.35.0
+models_dir: /models
+results: results/s1
+# Written by Task 22: PairView rows plus a `split` column, and labels with pair_id, status, faster.
+views: bundle/views.parquet
+labels: bundle/labels.parquet
+cap_hours: 4.0
+# The largest MoE runs first: its vLLM path is the likeliest to fail, so it fails before any spend
+# on the other models. The smoke check runs before this model's first job.
+smoke: qwen4-35b-a3b
+# If the session nears its cap, the trailing probe_extract steps are dropped first.
+steps:
+  - model: qwen4-35b-a3b
+    jobs:
+      - tag
+      - {fresh_write: {half: first}}
+      - score_dev
+      - freeze
+      - score_test
+      - timing
+      - reasoning_timing
+  - model: gpt-oss-120b
+    jobs:
+      - {fresh_write: {half: second}}
+      - score_dev
+      - freeze
+      - score_test
+      - timing
+      - reasoning_timing
+  - {model: gpt-oss-20b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3.5-9b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3.5-4b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3.5-2b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3.5-0.8b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3-4b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3-1.7b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3-0.6b, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: deepseek-coder-1.3b-instruct, jobs: [score_dev, freeze, score_test, timing]}
+  - {model: qwen3.5-4b, jobs: [probe_extract]}
+  - {model: qwen3.5-2b, jobs: [probe_extract]}
+  - {model: qwen3.5-0.8b, jobs: [probe_extract]}
+  - {model: qwen3-4b, jobs: [probe_extract]}
+  - {model: qwen3-1.7b, jobs: [probe_extract]}
+  - {model: qwen3-0.6b, jobs: [probe_extract]}
+  - {model: deepseek-coder-1.3b-instruct, jobs: [probe_extract]}
