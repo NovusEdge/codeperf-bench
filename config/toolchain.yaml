@@ -1,4 +1,9 @@
 image: ghcr.io/novusedge/codeperf-toolchain
-digest: null
-versions: {}
+digest: sha256:7b7de80c14c3a9679feefb6e2d9331273e6820e22fe85d2b7a32f5bdf04ef59a
+versions:
+  gcc: "14.2.0 (Debian 14.2.0-19)"
+  python: "3.13.14"
+  valgrind: "3.24.0"
+  hyperfine: "1.19.0"
+  uv: "0.13.15"
 cxxflags: "-O2 -std=gnu++17"
