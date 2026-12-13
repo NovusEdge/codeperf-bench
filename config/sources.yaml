@@ -1,0 +1,14 @@
+# Download sources, copied from the CodeNet and PIE READMEs on 2026-12-13.
+# Sizes come from `curl -sI`; Drive files over the virus-scan limit answer
+# with an HTML confirm page, so their size is unknown without a download.
+codenet:
+  # Content-Length 8343137473 (7.8 GiB). A separate metadata tarball no
+  # longer exists; the README says metadata is part of this archive.
+  full_archive: https://codait-cos-dax.s3.us.cloud-object-storage.appdomain.cloud/dax-project-codenet/1.0.0/Project_CodeNet.tar.gz
+  metadata_archive: null
+pie:
+  # Drive ids from https://github.com/madaan/pie-perf README.
+  python_splits: 1ec8eOWgnBrzy2HlNDlTX6iURwQcIxDXH  # Content-Length 24489824
+  cpp_splits: 1NqMT7kqCwk99hj4BjpUcsxLIzPFv_DtT  # size unknown (confirm page)
+  public_test_cases: 1RcUpZMOR8L2xYYWDZx7I0tHFzFgg7COO  # size unknown (confirm page)
+  generated_test_cases: 1migwX4wpED0gDDxn7gS6q55vWeXIDgId  # size unknown (confirm page)
