@@ -1,0 +1,44 @@
+name: select
+
+on:
+  workflow_dispatch:
+    inputs:
+      lang_n:
+        description: Candidate pairs per language before oversampling
+        default: "300"
+      oversample:
+        description: Oversampling factor
+        default: "2"
+      preflight_problems:
+        description: Restrict to this many problems (empty for the full run)
+        default: ""
+      prefix:
+        description: Folder in the private store
+        default: pilot
+      store:
+        description: Private HF dataset repo
+        default: NovusEdge/codeperf-private
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - name: Select pairs
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # Runner disk, not the laptop's data folder.
+          CODEPERF_HOME: ${{ runner.temp }}/codeperf
+          LANG_N: ${{ inputs.lang_n }}
+          OVERSAMPLE: ${{ inputs.oversample }}
+          PREFLIGHT: ${{ inputs.preflight_problems }}
+          PREFIX: ${{ inputs.prefix }}
+          STORE: ${{ inputs.store }}
+        run: |
+          uv run python -m codeperf.select.run \
+            --lang-n "$LANG_N" --oversample "$OVERSAMPLE" \
+            --out-prefix "$PREFIX" --store "$STORE" \
+            ${PREFLIGHT:+--preflight-problems "$PREFLIGHT"}
