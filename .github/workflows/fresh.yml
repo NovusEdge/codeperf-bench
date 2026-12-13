@@ -123,11 +123,13 @@ jobs:
           import os;
           from pathlib import Path;
           from codeperf.store import Store;
-          Store(os.environ['STORE']).pull(['fresh/prepared/tables/fresh_programs.parquet', 'fresh/prepared/runs/cachegrind/*.parquet'], Path('in'))"
+          Store(os.environ['STORE']).pull(['fresh/prepared/tables/fresh_programs.parquet', 'fresh/prepared/tables/fresh_inputs.parquet', 'fresh/prepared/runs/cachegrind/*.parquet'], Path('in'))"
       - name: Build fresh pairs
         run: >
           uv run python -m codeperf.fresh.inputs pairs
           --root in/fresh/prepared --runs in/fresh/prepared/runs/cachegrind
+      - name: Rewrite shard manifests with the pairs
+        run: uv run python -m codeperf.fresh.inputs shards --root in/fresh/prepared
       - name: Push fresh pairs
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -137,4 +139,6 @@ jobs:
           import os;
           from pathlib import Path;
           from codeperf.store import Store;
-          Store(os.environ['STORE']).push(Path('in/fresh/prepared/tables/fresh_pairs.parquet'), 'fresh/prepared/tables/fresh_pairs.parquet', 'fresh slice: pairs')"
+          s = Store(os.environ['STORE']);
+          s.push(Path('in/fresh/prepared/tables/fresh_pairs.parquet'), 'fresh/prepared/tables/fresh_pairs.parquet', 'fresh slice: pairs');
+          s.push(Path('in/fresh/prepared/shards'), 'fresh/prepared/shards', 'fresh slice: manifests with pairs')"

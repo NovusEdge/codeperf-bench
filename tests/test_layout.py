@@ -16,7 +16,10 @@ def _tables():
         {"problem_id": ["p1"], "input_id": ["p1_0"], "path": ["inputs/p1/p1_0.in"],
          "expected_path": ["inputs/p1/p1_0.out"], "n_bytes": [3]}
     )
-    pairs = pd.DataFrame({"pair_id": ["a_b"], "problem_id": ["p1"], "a": ["a"], "b": ["b"]})
+    pairs = pd.DataFrame(
+        {"pair_id": ["a_b"], "problem_id": ["p1"], "lang": ["py"], "kind": ["diff_user"], "a": ["a"], "b": ["b"],
+         "split": [None]}
+    )
     return programs, inputs, pairs
 
 
@@ -60,3 +63,37 @@ def test_shard_driver_resolves_manifest_paths_against_the_prefix_folder(tmp_path
     assert seen["manifest"] == tmp_path / "pilot/shards/000/manifest.json" and seen["manifest"].exists()
     assert seen["root"] == tmp_path / "pilot" and seen["machine"] == "daytona"
     assert (tmp_path / "o/000.parquet").exists()
+
+
+def test_manifest_pairs_build_a_pair_and_a_wall_run_accepts_them(tmp_path, monkeypatch):
+    """B1: `_wall` does `Pair(**row)`, so the manifest must carry every Pair field (split may be null)."""
+    import sys
+    import types
+
+    from codeperf.schema import Pair
+
+    programs, inputs, pairs = _tables()
+    layout.write_shards(tmp_path / "pilot", programs, inputs, pairs)
+    manifest_path = tmp_path / "pilot/shards/000/manifest.json"
+    for row in json.loads(manifest_path.read_text())["pairs"]:
+        assert Pair(**row).split is None
+    seen = []
+    monkeypatch.setitem(
+        sys.modules, "codeperf.measure.walltime",
+        types.SimpleNamespace(measure_wall_pair=lambda pair, *a, **k: seen.append(pair.pair_id) or []),
+    )
+    from codeperf.measure.exec import ExecResult
+
+    class Ex:
+        def run(self, *a, **k):
+            return ExecResult(0, b"v\n", "", False, 0.0)
+
+    measure_run.run_shard(manifest_path, tmp_path / "pilot", "wall", Ex(), tmp_path / "o.parquet")
+    assert seen == ["a_b"]
+
+
+def test_name_prefix_keeps_wall_shards_apart_from_select_shards(tmp_path):
+    programs, inputs, pairs = _tables()
+    layout.write_shards(tmp_path, programs, inputs, pairs)
+    layout.write_shards(tmp_path, programs, inputs, pairs, name_prefix="w")
+    assert sorted(p.name for p in (tmp_path / "shards").iterdir()) == ["000", "w000"]

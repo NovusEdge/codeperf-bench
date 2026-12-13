@@ -36,7 +36,7 @@ def test_program_argv_py_pins_hash_seed():
 
 def test_local_executor_empty_env_and_timeout(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "secret-value")
-    ex = LocalExecutor()
+    ex = LocalExecutor(require_isolation=False)
     r = ex.run(["sh", "-c", "env"], tmp_path, None, Limits(timeout_s=5))
     assert b"secret-value" not in r.stdout and b"HF_TOKEN" not in r.stdout
     r = ex.run(["sh", "-c", "while :; do :; done"], tmp_path, None, Limits(timeout_s=1))
@@ -87,9 +87,18 @@ def test_python_program_gets_empty_env_and_no_site_packages(tmp_path, monkeypatc
         "try:\n    import neighbour\n    print('neighbour:importable')\n"
         "except ImportError:\n    print('neighbour:blocked')\n"
     )
-    r = LocalExecutor().run(program_argv("py", Path("probe.py")), tmp_path, None, Limits(timeout_s=10))
+    r = LocalExecutor(require_isolation=False).run(program_argv("py", Path("probe.py")), tmp_path, None, Limits(timeout_s=10))
     env_line, flags_line, neighbour_line = r.stdout.decode().splitlines()
     # LC_CTYPE is set by CPython's own locale coercion.
     assert set(ast.literal_eval(env_line)) <= {"PATH", "PYTHONHASHSEED", "LC_CTYPE"}
     assert flags_line == "1 1 False"
     assert neighbour_line == "neighbour:blocked"
+
+
+def test_local_executor_refuses_without_a_network_namespace(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(LocalExecutor, "_probe_netns", staticmethod(list))
+    with pytest.raises(RuntimeError, match="allow-network"):
+        LocalExecutor().run(["true"], tmp_path, None, Limits(timeout_s=5))
+    assert LocalExecutor(require_isolation=False).run(["true"], tmp_path, None, Limits(timeout_s=5)).returncode == 0

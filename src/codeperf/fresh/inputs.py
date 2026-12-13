@@ -10,7 +10,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from codeperf.fresh.assemble import FreshProblem, parse_problem
-from codeperf.layout import write_shards
+from codeperf.layout import PAIR_COLUMNS, write_shards
 from codeperf.measure.exec import (
     DockerExecutor,
     Executor,
@@ -125,7 +125,7 @@ def _prepare(args) -> None:
             for line in f.read_text().splitlines()]
     tc = load_toolchain()
     if args.local:
-        ex: Executor = LocalExecutor()
+        ex: Executor = LocalExecutor(require_isolation=False)
     else:
         ex = DockerExecutor(args.image or f"{tc['image']}@{tc['digest']}")
     root = Path(args.out)
@@ -157,7 +157,7 @@ def _prepare(args) -> None:
     write_table(pd.DataFrame(programs), "fresh_programs", root / "tables")
     write_table(pd.DataFrame(inputs), "fresh_inputs", root / "tables")
     if programs:
-        no_pairs = pd.DataFrame(columns=["pair_id", "problem_id", "a", "b"])
+        no_pairs = pd.DataFrame(columns=PAIR_COLUMNS)
         counts["shards"] = write_shards(root, pd.DataFrame(programs), pd.DataFrame(inputs), no_pairs)
     print(json.dumps(counts))
 
@@ -172,6 +172,16 @@ def _pairs(args) -> None:
     pairs = fresh_pairs(ok, rng=np.random.default_rng(args.seed))
     write_table(pairs, "fresh_pairs", root / "tables")
     print(json.dumps({"programs": len(programs), "programs_ok": len(ok), "pairs": len(pairs)}))
+
+
+def _shards(args) -> None:
+    """Rewrite the shard manifests with the pairs, which only exist after the cachegrind runs."""
+    root = Path(args.root)
+    pairs = read_table("fresh_pairs", root / "tables")
+    programs = read_table("fresh_programs", root / "tables")
+    inputs = read_table("fresh_inputs", root / "tables")
+    n = write_shards(root, programs, inputs, pairs)
+    print(json.dumps({"shards": n, "pairs": len(pairs)}))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -189,6 +199,9 @@ def main(argv: list[str] | None = None) -> None:
     q.add_argument("--runs", required=True, help="folder of Run parquet files")
     q.add_argument("--seed", type=int, default=0)
     q.set_defaults(fn=_pairs)
+    r = sub.add_parser("shards", help="rewrite the shard manifests with fresh_pairs, before the wall run")
+    r.add_argument("--root", default=str(HOME / "fresh"))
+    r.set_defaults(fn=_shards)
     args = ap.parse_args(argv)
     args.fn(args)
 
