@@ -1,0 +1,76 @@
+name: measure
+
+on:
+  workflow_dispatch:
+    inputs:
+      store:
+        description: Private HF dataset repo id
+        required: true
+        type: string
+      prefix:
+        description: Path prefix in the private dataset repo (shards/ID/** lives under it)
+        required: true
+        type: string
+      mode:
+        description: cachegrind (correctness + cachegrind) or wall (replay of wall-time pairs)
+        required: true
+        type: choice
+        options: [cachegrind, wall]
+      shards:
+        description: JSON list of shard ids, for example ["s00","s01"]
+        required: true
+        type: string
+      machine:
+        description: gh for primary runs, gh-replay for the wall-time replay (written to a separate directory)
+        required: false
+        default: gh
+        type: choice
+        options: [gh, gh-replay]
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 350
+    strategy:
+      max-parallel: 20
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(inputs.shards) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the toolchain image by digest
+        run: |
+          IMAGE=$(uv run python -c "from codeperf.measure.exec import load_toolchain as t; c = t(); print(c['image'] + '@' + c['digest'])")
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+      # HF_TOKEN is set on the pull and push steps only. The run step executes untrusted programs.
+      - name: Pull shard
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run python -m codeperf.measure.run --stage pull --work "$RUNNER_TEMP/w"
+          --shard "${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
+          --store "${{ inputs.store }}" --prefix "${{ inputs.prefix }}" --machine "${{ inputs.machine }}"
+      - name: Measure
+        run: >
+          uv run python -m codeperf.measure.run --stage run --work "$RUNNER_TEMP/w"
+          --shard "${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
+          --image "${IMAGE#*@}" --prefix "${{ inputs.prefix }}" --machine "${{ inputs.machine }}"
+      - name: Push runs
+        if: always()
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run python -m codeperf.measure.run --stage push --work "$RUNNER_TEMP/w"
+          --shard "${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
+          --store "${{ inputs.store }}" --prefix "${{ inputs.prefix }}" --machine "${{ inputs.machine }}"
