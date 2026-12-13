@@ -202,7 +202,8 @@ def compile_cpp(src: Path, out: Path, ex: Executor) -> tuple[bool, str]:
 def program_argv(lang: Lang, path: Path) -> list[str]:
     if lang == "cpp":
         return [f"./{path}"]
-    return ["env", "PYTHONHASHSEED=0", "python3", "-I", "-S", str(path)]
+    # Not -I: it implies -E, which ignores PYTHONHASHSEED, so hash order would differ per run.
+    return ["env", "PYTHONHASHSEED=0", "python3", "-s", "-S", str(path)]
 
 
 def toolchain_fingerprint(ex: Executor) -> str:

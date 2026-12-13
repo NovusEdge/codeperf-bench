@@ -20,7 +20,7 @@ class FakeEx:
         self.calls += 1
         if self.die_after and self.calls > self.die_after:
             raise KeyboardInterrupt
-        if argv[0] == "valgrind" and "--version" not in argv:
+        if "valgrind" in argv and "--version" not in argv:
             out = next(
                 a.split("=", 1)[1]
                 for a in argv
@@ -111,7 +111,7 @@ def test_wall_mode_calls_measure_wall_pair_and_resumes(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_measure(pair, programs, inputs, ex, cpu, rng):
+    def fake_measure(pair, programs, inputs, ex, cpu, rng, **kw):
         calls.append((pair.pair_id, cpu))
         return [
             Run(

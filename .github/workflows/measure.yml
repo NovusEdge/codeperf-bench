@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       prefix:
-        description: Path prefix in the private dataset repo (shards/ID/** lives under it)
+        description: Path prefix in the private dataset repo; shard ID lives at PREFIX/shards/ID and runs go to PREFIX/runs/MODE/ID.parquet
         required: true
         type: string
       mode:
@@ -59,18 +59,18 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: >
           uv run python -m codeperf.measure.run --stage pull --work "$RUNNER_TEMP/w"
-          --shard "${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
-          --store "${{ inputs.store }}" --prefix "${{ inputs.prefix }}" --machine "${{ inputs.machine }}"
+          --shard "${{ inputs.prefix }}/shards/${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
+          --store "${{ inputs.store }}" --machine "${{ inputs.machine }}"
       - name: Measure
         run: >
           uv run python -m codeperf.measure.run --stage run --work "$RUNNER_TEMP/w"
-          --shard "${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
-          --image "${IMAGE#*@}" --prefix "${{ inputs.prefix }}" --machine "${{ inputs.machine }}"
+          --shard "${{ inputs.prefix }}/shards/${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
+          --image "${IMAGE#*@}" --machine "${{ inputs.machine }}"
       - name: Push runs
         if: always()
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: >
           uv run python -m codeperf.measure.run --stage push --work "$RUNNER_TEMP/w"
-          --shard "${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
-          --store "${{ inputs.store }}" --prefix "${{ inputs.prefix }}" --machine "${{ inputs.machine }}"
+          --shard "${{ inputs.prefix }}/shards/${{ matrix.shard }}" --mode "${{ inputs.mode }}" --executor docker
+          --store "${{ inputs.store }}" --machine "${{ inputs.machine }}"

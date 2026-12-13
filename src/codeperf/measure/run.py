@@ -22,7 +22,7 @@ from codeperf.measure.exec import (
     program_argv,
     toolchain_fingerprint,
 )
-from codeperf.schema import Pair, Program, Run, TestInput
+from codeperf.schema import HOME, Pair, Program, Run, TestInput
 
 log = logging.getLogger(__name__)
 
@@ -268,7 +268,7 @@ def _wall(manifest, files_root, ex, sink, machine, toolchain):
             user_hash=None,
             submitted_at=None,
             judge_cpu_ms=None,
-            path=str(files_root / p["path"]),
+            path=p["path"],
             n_bytes=0,
             n_lines=0,
         )
@@ -280,7 +280,7 @@ def _wall(manifest, files_root, ex, sink, machine, toolchain):
             TestInput(
                 problem_id=i["problem_id"],
                 input_id=i["input_id"],
-                path=str(files_root / i["path"]),
+                path=i["path"],
                 expected_path=None,
                 n_bytes=i["n_bytes"],
             )
@@ -296,10 +296,18 @@ def _wall(manifest, files_root, ex, sink, machine, toolchain):
         ):
             continue
         cpu = WALL_CORES[n % len(WALL_CORES)]
-        for run in measure_wall_pair(pair, programs, inputs, ex, cpu, rng):
-            sink.add(
-                run.model_copy(update={"machine": machine, "toolchain": toolchain})
-            )
+        for run in measure_wall_pair(
+            pair,
+            programs,
+            inputs,
+            ex,
+            cpu,
+            rng,
+            root=files_root,
+            machine=machine,
+            toolchain=toolchain,
+        ):
+            sink.add(run)
         log.info("%s measured", pair.pair_id)
 
 
@@ -339,16 +347,24 @@ def run_shard(
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--shard", required=True)
+    ap.add_argument(
+        "--shard",
+        required=True,
+        help="shard directory relative to the store root, e.g. pilot/shards/003; "
+        "it holds manifest.json, whose paths are relative to the same root",
+    )
     ap.add_argument("--mode", choices=["cachegrind", "wall"], required=True)
     ap.add_argument("--executor", choices=["docker", "local"], required=True)
     ap.add_argument("--image", help="image digest, sha256:...")
     ap.add_argument(
-        "--store", help="HF dataset repo; needed by the pull and push stages"
+        "--store",
+        help="HF dataset repo. Without it the shard is read from $CODEPERF_HOME "
+        "and nothing is pulled or pushed (Daytona launcher)",
     )
-    ap.add_argument("--prefix", default="")
+    ap.add_argument("--prefix", help="where runs/ lives in the store; default: two levels above the shard")
     ap.add_argument("--machine")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--out", type=Path, help="directory for the runs parquet")
     ap.add_argument(
         "--stage",
         choices=["all", "pull", "run", "push"],
@@ -363,22 +379,27 @@ def main(argv: list[str] | None = None) -> None:
     # Replay runs go to their own directory: labels keep the last run per (input, method), so a
     # replay mixed into the primary directory would silently replace it.
     subdir = "wall-replay" if machine == "gh-replay" else a.mode
-    prefix = a.prefix.strip("/")
-    in_repo = f"{prefix}/" if prefix else ""
-    run_path = f"{in_repo}runs/{subdir}/{a.shard}.parquet"
+    name = Path(a.shard).name
+    prefix = (
+        a.prefix if a.prefix is not None else str(Path(a.shard).parent.parent)
+    ).strip("./")
+    run_path = f"{prefix + '/' if prefix else ''}runs/{subdir}/{name}.parquet"
 
     with tempfile.TemporaryDirectory() as tmp:
         work = a.work or Path(tmp)
         work.mkdir(parents=True, exist_ok=True)
-        pulled, out = work / "pull", work / f"{a.shard}.parquet"
-        root = pulled / prefix if prefix else pulled
-        manifest = root / "shards" / a.shard / "manifest.json"
+        pulled = work / "pull"
+        root = pulled if a.store else HOME
+        manifest = root / a.shard / "manifest.json"
+        out_dir = a.out or work
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{name}.parquet"
 
-        if a.stage in ("all", "pull"):
+        if a.store and a.stage in ("all", "pull"):
             from codeperf.store import Store
 
             store = Store(a.store)
-            store.pull([f"{in_repo}shards/{a.shard}/**"], pulled)
+            store.pull([f"{a.shard}/**"], pulled)
             listed = json.loads(manifest.read_text())
             files = [p["path"] for p in listed.get("programs", [])]
             files += [
@@ -387,7 +408,7 @@ def main(argv: list[str] | None = None) -> None:
                 for k in ("path", "expected_path")
                 if i.get(k)
             ]
-            store.pull([f"{in_repo}{f}" for f in files], pulled)
+            store.pull(files, pulled)
             if store.exists(run_path):  # a rerun resumes from the pushed file
                 store.pull([run_path], work / "prev")
                 shutil.copyfile(work / "prev" / run_path, out)
@@ -400,13 +421,13 @@ def main(argv: list[str] | None = None) -> None:
             run_shard(
                 manifest, root, a.mode, ex, out, workers=a.workers, machine=machine
             )
-        if a.stage in ("all", "push"):
+        if a.store and a.stage in ("all", "push"):
             if not out.exists():
                 log.info("no runs file to push")
                 return
             from codeperf.store import Store
 
-            Store(a.store).push(out, run_path, f"runs {subdir} {a.shard}")
+            Store(a.store).push(out, run_path, f"runs {subdir} {name}")
 
 
 if __name__ == "__main__":

@@ -100,3 +100,20 @@ def test_python_hash_seed_is_fixed(ex, tmp_path):
         for _ in range(3)
     }
     assert len(outs) == 1
+
+
+def test_hyperfine_flags_work_in_image(ex, tmp_path):
+    # Task 8's hyperfine_argv flags were written from memory; run them against the real binary.
+    (tmp_path / "in.txt").write_text("1 2\n")
+    shutil.copyfile(FIX / "sum.py", tmp_path / "a.py")
+    shutil.copyfile(FIX / "sum.py", tmp_path / "b.py")
+    cmd = "python3 -s -S {}"
+    argv = [
+        "hyperfine", "-N", "--warmup", "1", "--runs", "3", "--input", "in.txt",
+        "--export-json", "o.json", "--output", "null",
+        cmd.format("a.py"), cmd.format("b.py"),
+    ]  # fmt: skip
+    r = ex.run(argv, tmp_path, None, Limits(timeout_s=60))
+    assert r.returncode == 0, r.stderr_tail
+    results = json.loads((tmp_path / "o.json").read_text())["results"]
+    assert [len(x["times"]) for x in results] == [3, 3]
