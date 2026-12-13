@@ -21,7 +21,7 @@ on:
         required: true
         type: string
       machine:
-        description: gh for primary runs, gh-replay for the wall-time replay (written to a separate directory)
+        description: gh for cachegrind runs. Wall mode on GitHub is always the replay (gh-replay, a separate directory), whatever this says
         required: false
         default: gh
         type: choice

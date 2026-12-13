@@ -119,9 +119,15 @@ class DockerExecutor:
 
 
 class LocalExecutor:
-    """For tests and for hosts that are already isolated (a Daytona sandbox)."""
+    """For tests and for hosts that are already isolated (a Daytona sandbox).
 
-    def __init__(self):
+    Programs run as the user who owns the checkout, so without a network namespace a program
+    could send out anything that user can read. With require_isolation (the default) `run`
+    refuses when the namespace is unavailable; tests and `--allow-network` opt out.
+    """
+
+    def __init__(self, require_isolation: bool = True):
+        self.require_isolation = require_isolation
         self.net_isolated = False
         self._netns = self._probe_netns()
         self.net_isolated = bool(self._netns)
@@ -149,6 +155,11 @@ class LocalExecutor:
         limits: Limits,
         cpu: int | None = None,
     ) -> ExecResult:
+        if self.require_isolation and not self.net_isolated:
+            raise RuntimeError(
+                "no network namespace (unshare -n / -rn failed) and --allow-network not given: "
+                "refusing to run untrusted programs with network access"
+            )
         cmd = [*self._netns]
         if cpu is not None:
             cmd += ["taskset", "-c", str(cpu)]

@@ -61,14 +61,28 @@ def pull_patterns(shard: str) -> list[str]:
     return [f"{shard}/**", in_prefix(prefix, "programs/**"), in_prefix(prefix, "inputs/**")]
 
 
+PAIR_COLUMNS = ["pair_id", "problem_id", "lang", "kind", "a", "b", "split"]
+
+
+def _records(df: pd.DataFrame) -> list[dict]:
+    """Rows as dicts with NaN written as null, which is what `Pair(**row)` needs for split."""
+    return json.loads(df.to_json(orient="records"))
+
+
 def write_shards(
-    out: Path, programs: pd.DataFrame, inputs: pd.DataFrame, pairs: pd.DataFrame
+    out: Path,
+    programs: pd.DataFrame,
+    inputs: pd.DataFrame,
+    pairs: pd.DataFrame,
+    name_prefix: str = "",
 ) -> int:
-    """Write `shards/NNN/manifest.json` under the prefix folder `out`; returns the shard count.
+    """Write `shards/<name_prefix>NNN/manifest.json` under the prefix folder `out`; returns the shard count.
 
     Whole problems go to one shard, so the majority-output check never spans shards. Manifest
     keys: `programs` (program_id, lang, path, problem_id), `inputs` (problem_id, input_id, path,
-    expected_path, n_bytes), `pairs` (pair_id, problem_id, a, b); paths are relative to `out`.
+    expected_path, n_bytes), `pairs` (every `Pair` field: `measure.run` builds a `Pair` from each
+    row); paths are relative to `out`. A name_prefix keeps wall and replay shards beside the
+    select shards, whose runs files they must not overwrite ("w" gives `runs/wall/w000.parquet`).
     """
     shards: list[list[str]] = [[]]
     count = 0
@@ -79,15 +93,15 @@ def write_shards(
         shards[-1].append(pid)
         count += len(group)
     for n, problem_ids in enumerate(shards):
-        folder = out / "shards" / f"{n:03d}"
+        folder = out / "shards" / f"{name_prefix}{n:03d}"
         folder.mkdir(parents=True, exist_ok=True)
         in_shard = programs.problem_id.isin(problem_ids)
         manifest = {
-            "programs": programs[in_shard][["program_id", "lang", "path", "problem_id"]].to_dict("records"),
-            "inputs": inputs[inputs.problem_id.isin(problem_ids)][
+            "programs": _records(programs[in_shard][["program_id", "lang", "path", "problem_id"]]),
+            "inputs": _records(inputs[inputs.problem_id.isin(problem_ids)][
                 ["problem_id", "input_id", "path", "expected_path", "n_bytes"]
-            ].to_dict("records"),
-            "pairs": pairs[pairs.problem_id.isin(problem_ids)][["pair_id", "problem_id", "a", "b"]].to_dict("records"),
+            ]),
+            "pairs": _records(pairs[pairs.problem_id.isin(problem_ids)][PAIR_COLUMNS]),
         }
         (folder / "manifest.json").write_text(json.dumps(manifest))
     return len(shards)

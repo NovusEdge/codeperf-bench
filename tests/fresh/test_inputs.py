@@ -34,7 +34,7 @@ def _problem(gen: str, ref: str = "print(input())\n") -> FreshProblem:
 
 
 def test_make_inputs_runs_generator_then_reference(tmp_path):
-    ex = LocalExecutor()
+    ex = LocalExecutor(require_isolation=False)
     ins = make_inputs(_problem("def gen(size, seed):\n    return f'{size + seed}\\n'\n"), ex,
                       sizes=(10, 1000), seed=3, workdir=tmp_path)
     assert [t.input_id for t in ins] == ["s10", "s1000"]
@@ -43,7 +43,7 @@ def test_make_inputs_runs_generator_then_reference(tmp_path):
 
 
 def test_failing_or_hanging_generator_drops_the_problem(tmp_path):
-    ex = LocalExecutor()
+    ex = LocalExecutor(require_isolation=False)
     assert make_inputs(_problem("def gen(size, seed):\n    raise ValueError\n"), ex, sizes=(10,),
                        workdir=tmp_path) == []
     hang = _problem("def gen(size, seed):\n    while True:\n        pass\n")
@@ -52,7 +52,7 @@ def test_failing_or_hanging_generator_drops_the_problem(tmp_path):
 
 def test_failing_reference_drops_the_problem(tmp_path):
     bad_ref = _problem("def gen(size, seed):\n    return '1\\n'\n", ref="raise SystemExit(1)\n")
-    assert make_inputs(bad_ref, LocalExecutor(), sizes=(10,), workdir=tmp_path) == []
+    assert make_inputs(bad_ref, LocalExecutor(require_isolation=False), sizes=(10,), workdir=tmp_path) == []
 
 
 def test_prepare_reads_select_statements_and_writes_shared_layout(tmp_path):
@@ -84,6 +84,26 @@ def test_prepare_reads_select_statements_and_writes_shared_layout(tmp_path):
     for f in layout.manifest_files("", manifest):
         assert (out / f).exists(), f
     assert all(p["path"].startswith("programs/") for p in manifest["programs"])
+
+
+def test_shards_subcommand_rewrites_manifests_with_the_pairs(tmp_path):
+    import json
+
+    from codeperf.fresh.inputs import main
+    from codeperf.schema import Pair, write_table
+
+    tables = tmp_path / "tables"
+    programs = pd.DataFrame([{"program_id": p, "problem_id": "w001", "lang": "py", "path": f"programs/{p}.py"}
+                             for p in ("f1", "f2")])
+    inputs = pd.DataFrame([{"problem_id": "w001", "input_id": "w001_0", "path": "inputs/w001/0.in",
+                            "expected_path": None, "n_bytes": 3}])
+    pair = Pair(pair_id="f1__f2", problem_id="w001", lang="py", kind="fresh", a="f1", b="f2", split="dev")
+    write_table(programs, "fresh_programs", tables)
+    write_table(inputs, "fresh_inputs", tables)
+    write_table(pd.DataFrame([pair.model_dump()]), "fresh_pairs", tables)
+    main(["shards", "--root", str(tmp_path)])
+    rows = json.loads((tmp_path / "shards/000/manifest.json").read_text())["pairs"]
+    assert Pair(**rows[0]) == pair
 
 
 def test_split_rule_is_the_select_modules():

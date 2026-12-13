@@ -257,7 +257,7 @@ def _cachegrind_problem(
                 log.info("%s %s", pid, status)
 
 
-def _wall(manifest, files_root, ex, sink, machine, toolchain):
+def _wall(manifest, files_root, ex, sink, machine, toolchain, pairs_limit=None):
     from codeperf.measure.walltime import measure_wall_pair  # Task 8
 
     programs = {
@@ -287,7 +287,7 @@ def _wall(manifest, files_root, ex, sink, machine, toolchain):
             )
         )
     rng = random.Random(0)
-    for n, raw in enumerate(manifest["pairs"]):
+    for n, raw in enumerate(manifest["pairs"][:pairs_limit]):
         pair = Pair(**raw)
         inputs = inputs_by_problem.get(pair.problem_id, [])
         if all(
@@ -320,13 +320,14 @@ def run_shard(
     out: Path,
     workers: int = 4,
     machine: str = "gh",
+    pairs_limit: int | None = None,
 ) -> Path:
     m = json.loads(Path(manifest).read_text())
     sink = _Sink(Path(out))
     toolchain = toolchain_fingerprint(ex)
     try:
         if mode == "wall":
-            _wall(m, files_root, ex, sink, machine, toolchain)
+            _wall(m, files_root, ex, sink, machine, toolchain, pairs_limit)
         else:
             _baselines(ex, sink, machine, toolchain)
             skip = set(m.get("multi_answer", []))
@@ -344,6 +345,18 @@ def run_shard(
             sink.flush()
     log.info("shard done: %d runs", len(sink.rows))
     return Path(out)
+
+
+def resolve_machine(mode: str, executor: str, machine: str | None) -> str:
+    """Wall runs on GitHub (docker executor) are always the replay: `machine=gh` would write them
+    to `runs/wall`, the Daytona directory, and resume from or mix with the primary timings."""
+    if mode == "cachegrind":
+        return machine or "gh"
+    if executor == "docker":
+        return layout.REPLAY_MACHINE
+    if machine == "gh":
+        raise ValueError("wall runs on a local executor are Daytona runs; machine=gh is for cachegrind")
+    return machine or "daytona"
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -364,7 +377,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument("--prefix", help="where runs/ lives in the store; default: two levels above the shard")
     ap.add_argument("--machine")
+    ap.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="local executor: run programs even when no network namespace is available",
+    )
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--pairs-limit", type=int, help="wall mode: only the first N pairs of the manifest")
     ap.add_argument("--out", type=Path, help="directory for the runs parquet")
     ap.add_argument(
         "--stage",
@@ -376,7 +395,7 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    machine = a.machine or ("gh" if a.mode == "cachegrind" else "daytona")
+    machine = resolve_machine(a.mode, a.executor, a.machine)
     name = layout.shard_name(a.shard)
     files_prefix = layout.shard_prefix(a.shard)
     runs_prefix = a.prefix.strip("./") if a.prefix is not None else files_prefix
@@ -407,9 +426,10 @@ def main(argv: list[str] | None = None) -> None:
                 image = load_toolchain()["image"]
                 ex = DockerExecutor(f"{image}@{a.image}" if a.image else image)
             else:
-                ex = LocalExecutor()
+                ex = LocalExecutor(require_isolation=not a.allow_network)
+            limit = {"pairs_limit": a.pairs_limit} if a.pairs_limit else {}
             run_shard(
-                manifest, root / files_prefix, a.mode, ex, out, workers=a.workers, machine=machine
+                manifest, root / files_prefix, a.mode, ex, out, workers=a.workers, machine=machine, **limit
             )
         if a.store and a.stage in ("all", "push"):
             if not out.exists():

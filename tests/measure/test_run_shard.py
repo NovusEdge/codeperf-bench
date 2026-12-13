@@ -160,3 +160,37 @@ def test_wall_mode_calls_measure_wall_pair_and_resumes(tmp_path, monkeypatch):
     ]  # later pairs reuse the same programs and inputs: already done
     run_shard(m, root, "wall", FakeEx(), out, machine="gh-replay")
     assert len(calls) == 1
+
+
+def test_wall_on_github_is_always_the_replay_machine():
+    from codeperf.measure.run import resolve_machine
+
+    assert resolve_machine("wall", "docker", "gh") == "gh-replay"
+    assert resolve_machine("wall", "docker", None) == "gh-replay"
+    assert resolve_machine("cachegrind", "docker", "gh") == "gh"
+    assert resolve_machine("cachegrind", "docker", None) == "gh"
+    assert resolve_machine("wall", "local", None) == "daytona"
+    import pytest
+
+    with pytest.raises(ValueError):
+        resolve_machine("wall", "local", "gh")
+
+
+def test_pairs_limit_measures_only_the_first_pairs(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    seen = []
+    monkeypatch.setitem(
+        sys.modules, "codeperf.measure.walltime",
+        types.SimpleNamespace(measure_wall_pair=lambda pair, *a, **k: seen.append(pair.pair_id) or []),
+    )
+    m, root = shard(tmp_path)
+    doc = json.loads(m.read_text())
+    doc["pairs"] = [
+        {"pair_id": f"p{n}", "problem_id": "x", "lang": "py", "kind": "same_user", "a": "s1", "b": "s2", "split": None}
+        for n in range(4)
+    ]
+    m.write_text(json.dumps(doc))
+    run_shard(m, root, "wall", FakeEx(), tmp_path / "w.parquet", pairs_limit=2)
+    assert seen == ["p0", "p1"]
