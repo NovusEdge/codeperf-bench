@@ -3,12 +3,20 @@ from pathlib import Path
 
 def cachegrind_argv(argv: list[str], out_file: str) -> list[str]:
     # --cache-sim is off by default in valgrind 3.x; without it the miss events are absent.
+    # A leading `env K=V` must wrap valgrind, not sit under it: without --trace-children valgrind
+    # does not follow the exec from env into the program and writes no output file.
+    split = 0
+    if argv[:1] == ["env"]:
+        split = 1
+        while split < len(argv) and "=" in argv[split]:
+            split += 1
     return [
+        *argv[:split],
         "valgrind",
         "--tool=cachegrind",
         "--cache-sim=yes",
         f"--cachegrind-out-file={out_file}",
-        *argv,
+        *argv[split:],
     ]
 
 

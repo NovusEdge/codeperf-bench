@@ -91,3 +91,12 @@ def test_shard_driver_in_image(ex, tmp_path):
     assert (cg.status == "ok").all() and (cg.instr > 0).all()
     base = cg[cg.program_id == "__baseline_py__"].instr.iloc[0]
     assert cg[cg.program_id == "s1"].instr.iloc[0] >= base
+
+
+def test_python_hash_seed_is_fixed(ex, tmp_path):
+    (tmp_path / "h.py").write_text("print(hash('a'), hash('b'))\n")
+    outs = {
+        ex.run(program_argv("py", Path("h.py")), tmp_path, None, Limits(timeout_s=20)).stdout
+        for _ in range(3)
+    }
+    assert len(outs) == 1
