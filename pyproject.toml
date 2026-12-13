@@ -19,6 +19,7 @@ dependencies = [
     "tree-sitter-python>=0.25.0",
     "scikit-learn>=1.10.0",
     "requests>=2.34.2",
+    "daytona>=2.12.0",
 ]
 
 [build-system]
