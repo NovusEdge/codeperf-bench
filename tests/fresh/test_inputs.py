@@ -1,0 +1,55 @@
+import numpy as np
+import pandas as pd
+
+from codeperf.fresh.assemble import FreshProblem
+from codeperf.fresh.inputs import fresh_pairs, make_inputs, novelty
+from codeperf.measure.exec import Limits, LocalExecutor
+
+
+def test_novelty_bounds():
+    corpus = ["Given N integers, print their sum.", "Find the shortest path in a weighted graph."]
+    assert novelty("Given N integers, print their sum.", corpus) > 0.99
+    assert novelty("Count palindromic substrings after k rotations of a ring.", corpus) < 0.3
+
+
+def test_fresh_pairs_capped_and_within_problem():
+    progs = pd.DataFrame({"program_id": [f"v{i}" for i in range(12)], "problem_id": ["f1"] * 8 + ["f2"] * 4,
+                          "lang": ["py"] * 12})
+    p = fresh_pairs(progs, max_per_problem=10, rng=np.random.default_rng(0))
+    assert (p.groupby("problem_id").size() <= 10).all() and set(p.kind) == {"fresh"}
+    lookup = progs.set_index("program_id").problem_id
+    assert (p.a.map(lookup) == p.b.map(lookup)).all()
+    assert set(p.split) <= {"dev", "test"} and (p.a != p.b).all()
+
+
+def test_fresh_pairs_never_cross_language():
+    progs = pd.DataFrame({"program_id": ["a", "b", "c"], "problem_id": ["f1"] * 3, "lang": ["py", "py", "cpp"]})
+    p = fresh_pairs(progs, rng=np.random.default_rng(0))
+    assert len(p) == 1 and set(p.lang) == {"py"}
+
+
+def _problem(gen: str, ref: str = "print(input())\n") -> FreshProblem:
+    return FreshProblem(problem_id="f1", title="t", statement="s", input_format="f", constraints="c",
+                        generator_py=gen, reference_py=ref)
+
+
+def test_make_inputs_runs_generator_then_reference(tmp_path):
+    ex = LocalExecutor()
+    ins = make_inputs(_problem("def gen(size, seed):\n    return f'{size + seed}\\n'\n"), ex,
+                      sizes=(10, 1000), seed=3, workdir=tmp_path)
+    assert [t.input_id for t in ins] == ["s10", "s1000"]
+    assert (tmp_path / ins[1].path).read_text() == "1003\n"
+    assert (tmp_path / ins[1].expected_path).read_text() == "1003\n"
+
+
+def test_failing_or_hanging_generator_drops_the_problem(tmp_path):
+    ex = LocalExecutor()
+    assert make_inputs(_problem("def gen(size, seed):\n    raise ValueError\n"), ex, sizes=(10,),
+                       workdir=tmp_path) == []
+    hang = _problem("def gen(size, seed):\n    while True:\n        pass\n")
+    assert make_inputs(hang, ex, sizes=(10,), workdir=tmp_path, gen_limits=Limits(timeout_s=1)) == []
+
+
+def test_failing_reference_drops_the_problem(tmp_path):
+    bad_ref = _problem("def gen(size, seed):\n    return '1\\n'\n", ref="raise SystemExit(1)\n")
+    assert make_inputs(bad_ref, LocalExecutor(), sizes=(10,), workdir=tmp_path) == []
