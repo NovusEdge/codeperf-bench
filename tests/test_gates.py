@@ -16,6 +16,7 @@ from codeperf.gates import (
     main,
     measurement_cost,
     projection,
+    render_report,
     toy_pilot,
 )
 from codeperf.schema import load_thresholds
@@ -134,6 +135,17 @@ def test_analyse_runs_on_toy():
     assert set(a["summary"].model) == {"toy-small", "toy-gpt-oss"}
     assert {g.name for g in a["gates"]} >= {"gate1_direction", "gate3_contamination", "gate4_provisional"}
     assert a["summary"].parse_rate.between(0.8, 1).all()
+
+
+def test_model_numbers_carry_bootstrap_intervals():
+    d = toy_pilot()
+    a = analyse(d, CFG, n_boot=100)
+    s, b = a["summary"], a["buckets"]
+    for col in ("accuracy", "auroc"):
+        assert (s[f"{col}_lo"] <= s[col]).all() and (s[col] <= s[f"{col}_hi"]).all()
+        assert (s[f"{col}_hi"] - s[f"{col}_lo"] > 0).all()
+    assert ((b.accuracy_lo <= b.accuracy) & (b.accuracy <= b.accuracy_hi)).all()
+    assert "[" in render_report(d, a, CFG).split("## Models")[1].split("### Accuracy per gap")[0]
 
 
 def test_cli_toy_renders_report(tmp_path):

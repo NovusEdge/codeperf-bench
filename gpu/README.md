@@ -7,12 +7,23 @@ One Verda spot box runs all 11 models. The owner creates and deletes the box; ag
    balance page (promo credit only, never a card).
 2. Create the box: `uv run --with verda python gpu/vbox.py up SSH_KEY_ID` (RTX PRO 6000, 96 GB,
    250 GB OS volume). `vbox.py keys` lists key ids.
-3. Copy the code and the Task 22 bundle:
-   `git archive HEAD | ssh ubuntu@IP 'mkdir -p codeperf && tar -x -C codeperf'`, then copy the
-   bundle to `codeperf/bundle/` (`views.parquet`, `labels.parquet`) as `gpu/jobs_s1.yaml` expects.
+3. Copy the code: `git archive HEAD | ssh ubuntu@IP 'mkdir -p codeperf && tar -x -C codeperf'`.
+   The bundle holds stripped sources, so it goes from the store to the box and never through the
+   laptop. Order: push the labels table (`python -m codeperf.bundle push-labels --store S`),
+   dispatch `bundle.yml`, then on the box, with a read-only HF token in `HF_TOKEN`:
+   `uv run python -m codeperf.bundle pull --store S --out bundle` (writes `views.parquet`,
+   `labels.parquet`, `bundle_meta.parquet` as `gpu/jobs_s1.yaml` expects). On the laptop,
+   `python -m codeperf.bundle pull --store S --out $CODEPERF_HOME --meta-only` then
+   `python -m codeperf.gates preflight --bundle-meta $CODEPERF_HOME/bundle_meta.parquet` must pass
+   before the box is created. The bundle job also fails if a template has an answer option with no
+   single-token spelling in some model's tokenizer.
 4. In tmux on the box: `cd codeperf && bash gpu/session.sh gpu/jobs_s1.yaml --smoke` first. It
    serves qwen4-35b-a3b, scores 5 dev pairs and stops on any unparsed row or all-0.5 output.
 5. Then `bash gpu/session.sh gpu/jobs_s1.yaml`. After a spot reclaim, rerun the same command.
+   The session counts its box hours in `results/s1/timings.json` (`_session`); when the next step
+   would pass `cap_hours`, probe steps are skipped and any other step stops the session. The
+   server runs with `--logprobs-mode processed_logprobs`; if v0.35.0 rejects the flag, the smoke
+   run fails at server start (check `vllm serve --help` in the image).
 6. Copy `results/s1/` back, then run `uv run --with verda python gpu/vbox.py down` at once.
 
 Preview without a GPU: `uv run python -m codeperf.gpu_session gpu/jobs_s1.yaml --dry-run`

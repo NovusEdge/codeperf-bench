@@ -26,6 +26,7 @@ from codeperf.metrics import (
     accuracy,
     apply_temperature,
     auroc,
+    bootstrap_by_group,
     brier,
     coverage_curve,
     ece,
@@ -311,6 +312,15 @@ def _ci(est, lo, hi) -> str:
     return f"{est:.3f} [{lo:.3f}, {hi:.3f}]"
 
 
+def _with_ci(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
+    """Fold each `<col>_lo` and `<col>_hi` pair into its column as 'est [lo, hi]'."""
+    out = df.copy()
+    for c in cols:
+        out[c] = [_ci(*r) for r in zip(df[c], df[f"{c}_lo"], df[f"{c}_hi"], strict=True)]
+        out = out.drop(columns=[f"{c}_lo", f"{c}_hi"])
+    return out
+
+
 def _frozen_template(m: str, d: PilotData, lab: pd.DataFrame) -> tuple[str, dict[str, float]]:
     """Frozen template, plus dev AUROC per template (the spread shown in the report)."""
     p = d.preds[d.preds.model == m].merge(lab[["pair_id", "faster", "split"]], on="pair_id")
@@ -324,7 +334,24 @@ def _frozen_template(m: str, d: PilotData, lab: pd.DataFrame) -> tuple[str, dict
     return chosen, aurocs
 
 
-def _model_report(m: str, d: PilotData, lab: pd.DataFrame) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
+def _accuracy_ci(df: pd.DataFrame, n_boot: int) -> tuple[float, float, float]:
+    """Accuracy with unparsed answers counted wrong, bootstrapped over problems (spec: CIs by problem)."""
+    if df.empty:
+        return float("nan"), float("nan"), float("nan")
+    d = df.assign(p_wrong=_p_unparsed_wrong(df.y, df.p_a))
+    est, lo, hi, _ = bootstrap_by_group(d, lambda g: accuracy(g.y, g.p_wrong), n=n_boot)
+    return est, lo, hi
+
+
+def _auroc_ci(df: pd.DataFrame, n_boot: int) -> tuple[float, float, float]:
+    if len(np.unique(df.y)) < 2:
+        return float("nan"), float("nan"), float("nan")
+    est, lo, hi, _ = bootstrap_by_group(df, lambda g: auroc(g.y, g.p_a), n=n_boot)
+    return est, lo, hi
+
+
+def _model_report(m: str, d: PilotData, lab: pd.DataFrame,
+                  n_boot: int = 2000) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     template, dev_aurocs = _frozen_template(m, d, lab)
     p = d.preds[(d.preds.model == m) & (d.preds.template == template)]
     scored = lab[lab.status == "kept"].merge(p[["pair_id", "p_a", "swap_ok"]], on="pair_id",
@@ -337,10 +364,12 @@ def _model_report(m: str, d: PilotData, lab: pd.DataFrame) -> tuple[dict, pd.Dat
     if len(np.unique(dev_ok.y)) == 2:
         temp = fit_temperature(dev_ok.y, dev_ok.p_a)
     p_cal = apply_temperature(test_ok.p_a, temp) if len(test_ok) else test_ok.p_a
+    acc, acc_lo, acc_hi = _accuracy_ci(test, n_boot)
+    auc, auc_lo, auc_hi = _auroc_ci(test_ok, n_boot) if has_two else (np.nan,) * 3
     summary = {
         "model": m, "template": template, "n_test": len(test),
-        "accuracy": accuracy(test.y, _p_unparsed_wrong(test.y, test.p_a)) if len(test) else np.nan,
-        "auroc": auroc(test_ok.y, test_ok.p_a) if has_two else np.nan,
+        "accuracy": acc, "accuracy_lo": acc_lo, "accuracy_hi": acc_hi,
+        "auroc": auc, "auroc_lo": auc_lo, "auroc_hi": auc_hi,
         "ece": ece(test_ok.y, test_ok.p_a) if len(test_ok) else np.nan,
         "ece_T": ece(test_ok.y, p_cal) if len(test_ok) else np.nan,
         "brier": brier(test_ok.y, test_ok.p_a) if len(test_ok) else np.nan,
@@ -355,8 +384,9 @@ def _model_report(m: str, d: PilotData, lab: pd.DataFrame) -> tuple[dict, pd.Dat
         summary["parse_rate"] = float(r.parsed.astype(bool).mean()) if len(r) else np.nan
     rows = []
     for (bucket, lang), g in test.groupby(["gap_bucket", "lang"]):
+        est, lo, hi = _accuracy_ci(g, n_boot)
         rows.append({"model": m, "bucket": bucket, "lang": lang, "n": len(g),
-                     "accuracy": accuracy(g.y, _p_unparsed_wrong(g.y, g.p_a))})
+                     "accuracy": est, "accuracy_lo": lo, "accuracy_hi": hi})
     cov = coverage_curve(test_ok.y, test_ok.p_a) if len(test_ok) else pd.DataFrame()
     if len(cov):
         cov.insert(0, "model", m)
@@ -396,7 +426,7 @@ def analyse(d: PilotData, cfg: dict, n_boot: int = 2000) -> dict:
 
     summaries, bucket_tables, coverage = [], [], []
     for m in sorted(d.preds.model.unique()):
-        s, b, c = _model_report(m, d, lab)
+        s, b, c = _model_report(m, d, lab, n_boot)
         summaries.append(s)
         bucket_tables.append(b)
         coverage.append(c)
@@ -465,9 +495,10 @@ def render_report(d: PilotData, a: dict, cfg: dict) -> str:
     out.append("\nGate 3 moves to the full run: the fresh pairs are measured here but scored there.")
 
     out.append("\n## Models (test split, kept pairs, frozen template)\n")
-    out.append(_md(a["summary"]))
+    out.append("Accuracy and AUROC carry 95% intervals from a bootstrap over problems.\n")
+    out.append(_md(_with_ci(a["summary"], ["accuracy", "auroc"])))
     out.append("### Accuracy per gap bucket and language\n")
-    out.append(_md(a["buckets"]))
+    out.append(_md(_with_ci(a["buckets"], ["accuracy"])))
     out.append("### Coverage\n")
     out.append(_md(a["coverage"]))
 
@@ -655,6 +686,31 @@ def load_pilot(root: Path) -> PilotData:
     )
 
 
+def preflight(meta: pd.DataFrame, max_tokens: int = 12000) -> tuple[str, bool]:
+    """Laptop check of `bundle_meta.parquet` (no sources) before the paid GPU session.
+
+    Prints rows per split and language, the longest prompt and the number of prompts over the
+    limit per model (infer.run skips those and counts them). Fails when a split or a language
+    is empty in either split, because dev picks the template and test scores it.
+    """
+    lines = ["rows per split and language"]
+    counts = meta.groupby(["split", "lang"]).size()
+    missing = [(s, lang) for s in ("dev", "test") for lang in ("cpp", "py")
+               if counts.get((s, lang), 0) == 0]
+    for (split, lang), n in counts.items():
+        lines.append(f"  {split} {lang}: {n}")
+    for split, lang in missing:
+        lines.append(f"  MISSING: no {lang} rows in {split}")
+    tok_cols = sorted(c for c in meta.columns if c.startswith("tok_"))
+    if not tok_cols:
+        lines.append("  MISSING: no tok_<model> columns")
+    lines.append(f"tokens per model (limit {max_tokens})")
+    for c in tok_cols:
+        over = int((meta[c] > max_tokens).sum())
+        lines.append(f"  {c.removeprefix('tok_')}: max {int(meta[c].max())}, skipped {over}")
+    return "\n".join(lines), not missing and bool(tok_cols)
+
+
 def _write_gh_ledger(repo: str, workflows: list[str], root: Path) -> None:
     def gh(*args: str):
         out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
@@ -682,7 +738,14 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--repo", required=True)
     g.add_argument("--workflow", action="append", help="default: measure.yml and fresh.yml")
     g.add_argument("--root", type=Path, default=HOME)
+    f = sub.add_parser("preflight", help="check bundle_meta.parquet before the GPU session")
+    f.add_argument("--bundle-meta", type=Path, default=HOME / "bundle_meta.parquet")
+    f.add_argument("--max-tokens", type=int, default=12000)
     args = parser.parse_args(argv)
+    if args.cmd == "preflight":
+        text, ok = preflight(pd.read_parquet(args.bundle_meta), args.max_tokens)
+        print(text)
+        raise SystemExit(0 if ok else 1)
     if args.cmd == "gh-ledger":
         _write_gh_ledger(args.repo, args.workflow or ["measure.yml", "fresh.yml"], args.root)
         return

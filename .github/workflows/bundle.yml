@@ -1,0 +1,33 @@
+name: bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      prefix:
+        description: Folder in the private store
+        default: pilot
+      store:
+        description: Private HF dataset repo
+        default: NovusEdge/codeperf-private
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      # The gpu group brings transformers for the model tokenizers and chat templates.
+      - run: uv sync --frozen --group gpu
+      - name: Build the session bundle
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          PREFIX: ${{ inputs.prefix }}
+          STORE: ${{ inputs.store }}
+          WORK: ${{ runner.temp }}/bundle
+        run: uv run python -m codeperf.bundle build --store "$STORE" --prefix "$PREFIX" --work "$WORK"

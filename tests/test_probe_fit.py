@@ -1,8 +1,16 @@
+from types import SimpleNamespace
+
 import numpy as np
 
-from codeperf.probe import antisym, fit_probe
+from codeperf.probe import antisym, fit_probe, num_hidden_layers
 
 rng = np.random.default_rng(0)
+
+
+def test_layer_count_reads_text_config_of_multimodal_configs():
+    text = SimpleNamespace(num_hidden_layers=24)
+    assert num_hidden_layers(SimpleNamespace(text_config=text)) == 24
+    assert num_hidden_layers(text) == 24
 
 
 def data(signal):
