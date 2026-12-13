@@ -1,9 +1,15 @@
 import math
+import re
+
+_INTEGER = re.compile(r"[+-]?\d+")
 
 
 def _tokens_match(got: str, want: str, rel_tol: float, abs_tol: float) -> bool:
     if got == want:
         return True
+    # Answers modulo 1e9+7 and large counts differ by 1 and must not pass a float tolerance.
+    if _INTEGER.fullmatch(got) and _INTEGER.fullmatch(want):
+        return int(got) == int(want)
     try:
         return math.isclose(float(got), float(want), rel_tol=rel_tol, abs_tol=abs_tol)
     except ValueError:

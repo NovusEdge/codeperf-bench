@@ -31,8 +31,8 @@ from codeperf.select.split import assign_split
 
 log = logging.getLogger("codeperf.fresh")
 
-DEFAULT_LIMITS = Limits(timeout_s=120, mem_mb=2048)
-MAX_INPUT_BYTES =64 * 1024 * 1024
+MAX_INPUT_BYTES = 64 * 1024 * 1024
+DEFAULT_LIMITS = Limits(timeout_s=120, mem_mb=2048, max_stdout_bytes=MAX_INPUT_BYTES)
 GENERATOR_MAIN = (
     "\n\nif __name__ == '__main__':\n"
     "    import sys\n"

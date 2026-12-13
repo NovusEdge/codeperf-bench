@@ -39,6 +39,7 @@ def toy_archive(path: Path) -> None:
     with tarfile.open(path, "w:gz") as tar:
         add(tar, "Project_CodeNet/metadata/p00001.csv", (FIX / "meta_p00001.csv").read_bytes())
         add(tar, "Project_CodeNet/problem_descriptions/p00001.html", STATEMENT.encode())
+        add(tar, "Project_CodeNet/problem_descriptions/p00002.html", STATEMENT.replace("Add", "Multiply").encode())
         for sid, src in PY.items():
             add(tar, f"Project_CodeNet/data/p00001/Python/{sid}.py", src.encode())
         for sid, src in CPP.items():
@@ -69,6 +70,16 @@ def test_run_select_end_to_end(tmp_path, caplog):
     statements = read_table("statements", out / "tables")
     assert statements.text.iloc[0] == "Add the numbers."
     assert statements.input_desc.iloc[0].startswith("16 bytes, 4 lines")
+
+    everything = read_table("statements_all", out / "tables")
+    assert set(everything.problem_id) == {"p00001", "p00002"} and len(statements) == 1
+
+    for row in programs.itertuples():
+        stripped = (out / "stripped" / Path(row.path).name).read_text()
+        assert (row.n_bytes, row.n_lines) == (len(stripped.encode()), len(stripped.splitlines()))
+    marked = programs[programs.program_id == "s000000001"]
+    if len(marked):
+        assert marked.n_bytes.iloc[0] < len((out / "programs" / "s000000001.py").read_bytes())
 
     for sid in set(programs.program_id) & {"s000000001"}:
         assert MARKER not in (out / "stripped" / f"{sid}.py").read_text()

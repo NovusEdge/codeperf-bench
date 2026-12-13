@@ -30,6 +30,7 @@ class Program(BaseModel):
     submitted_at: int | None
     judge_cpu_ms: int | None
     path: str
+    # Counted on the comment-stripped source, which is what the models and the metadata gate see.
     n_bytes: int
     n_lines: int
 

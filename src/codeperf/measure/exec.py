@@ -20,6 +20,10 @@ class Limits:
     timeout_s: int = 600
     mem_mb: int = 2048
     pids: int = 64
+    # A program that prints in a loop must not fill the runner's RAM: past the cap it is killed.
+    max_stdout_bytes: int = 64 * 1024 * 1024
+    # False sends stdout to /dev/null; cachegrind and hyperfine runs never read it.
+    capture_stdout: bool = True
 
 
 @dataclass
@@ -48,6 +52,55 @@ def load_toolchain() -> dict:
 
 def _tail(data: bytes, n: int = 2000) -> str:
     return data[-n:].decode(errors="replace")
+
+
+def _killpg(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:  # exited between the poll and the kill
+        pass
+
+
+def _run_capped(
+    cmd: list[str], stdin_path: Path | None, limits: Limits, kill, **popen_kw
+) -> ExecResult:
+    """Run cmd with stdout and stderr in temp files, kill it on timeout or when stdout passes the cap.
+
+    kill(proc) must stop the whole program, not only the wrapper process. A program killed for
+    output overflow gets a non-zero return code and timed_out False, so callers record it as an error."""
+    start = time.perf_counter()
+    deadline = start + limits.timeout_s
+    timed_out = False
+    with (
+        open(stdin_path, "rb") if stdin_path else open(os.devnull, "rb") as fin,
+        tempfile.TemporaryFile() as fout,
+        tempfile.TemporaryFile() as ferr,
+    ):
+        sink = fout if limits.capture_stdout else subprocess.DEVNULL
+        proc = subprocess.Popen(cmd, stdin=fin, stdout=sink, stderr=ferr, **popen_kw)
+        while True:
+            try:
+                proc.wait(timeout=max(0.0, min(0.05, deadline - time.perf_counter())))
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if time.perf_counter() >= deadline:
+                timed_out = True
+                kill(proc)
+                proc.wait()
+                break
+            if limits.capture_stdout and os.fstat(fout.fileno()).st_size > limits.max_stdout_bytes:
+                kill(proc)
+                proc.wait()
+                break
+        wall_s = time.perf_counter() - start
+        out = b""
+        if limits.capture_stdout:
+            fout.seek(0)
+            out = fout.read(limits.max_stdout_bytes)
+        ferr.seek(max(0, os.fstat(ferr.fileno()).st_size - 2000))
+        err = ferr.read()
+    return ExecResult(proc.returncode, out, _tail(err), timed_out, wall_s)
 
 
 class DockerExecutor:
@@ -97,25 +150,13 @@ class DockerExecutor:
         cmd = self.docker_argv(
             argv, workdir, limits, cpu, name, interactive=stdin is not None
         )
-        start = time.perf_counter()
-        # Timeout is enforced from the host: killing the docker client alone would leave the container running.
-        with open(stdin, "rb") if stdin else open(os.devnull, "rb") as fin:
-            proc = subprocess.Popen(
-                cmd, stdin=fin, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-            )
-            try:
-                out, err = proc.communicate(timeout=limits.timeout_s)
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                subprocess.run(
-                    ["docker", "rm", "-f", name], check=False, capture_output=True
-                )
-                proc.kill()
-                out, err = proc.communicate()
-                timed_out = True
-        return ExecResult(
-            proc.returncode, out, _tail(err), timed_out, time.perf_counter() - start
-        )
+
+        # Killing the docker client alone would leave the container running.
+        def kill(proc: subprocess.Popen) -> None:
+            subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
+            proc.kill()
+
+        return _run_capped(cmd, stdin, limits, kill)
 
 
 class LocalExecutor:
@@ -158,26 +199,14 @@ class LocalExecutor:
             f"--nproc={limits.pids}",
         ]
         cmd += ["env", "-i", "PATH=/usr/bin:/bin", *argv]
-        start = time.perf_counter()
-        with open(stdin, "rb") if stdin else open(os.devnull, "rb") as fin:
-            # Own session so a timeout kills the whole process group, not just the wrapper.
-            proc = subprocess.Popen(
-                cmd,
-                cwd=workdir,
-                stdin=fin,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-            )
-            try:
-                out, err = proc.communicate(timeout=limits.timeout_s)
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                out, err = proc.communicate()
-                timed_out = True
-        return ExecResult(
-            proc.returncode, out, _tail(err), timed_out, time.perf_counter() - start
+        # Own session so a timeout kills the whole process group, not just the wrapper.
+        return _run_capped(
+            cmd,
+            stdin,
+            limits,
+            _killpg,
+            cwd=workdir,
+            start_new_session=True,
         )
 
 

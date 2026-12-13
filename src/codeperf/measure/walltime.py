@@ -126,7 +126,7 @@ def measure_wall_pair(
                 cpu,
                 str(out.relative_to(root)),
             )
-            r = ex.run(argv, root, None, Limits(timeout_s=900))
+            r = ex.run(argv, root, None, Limits(timeout_s=900, capture_stdout=False))
             if r.returncode != 0 or r.timed_out or not out.exists():
                 status = "timeout" if r.timed_out else "error"
                 runs += [

@@ -28,7 +28,7 @@ from codeperf.schema import HOME, Pair, Program, Run, TestInput
 log = logging.getLogger(__name__)
 
 CHECK_LIMITS = Limits(timeout_s=10)
-CACHEGRIND_LIMITS = Limits(timeout_s=600)
+CACHEGRIND_LIMITS = Limits(timeout_s=600, capture_stdout=False)
 FLUSH_EVERY = 20
 WALL_CORES = (1, 2, 3)
 BASELINES = {"cpp": "int main() {}\n", "py": ""}

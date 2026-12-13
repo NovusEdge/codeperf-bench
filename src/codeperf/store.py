@@ -10,6 +10,7 @@ class Store:
     def __init__(self, repo_id: str, token: str | None = None):
         self.repo_id = repo_id
         self.token = token or os.environ.get("HF_TOKEN")
+        self._checked_private = False
 
     def pull(self, patterns: list[str], dest: Path) -> Path:
         path = snapshot_download(
@@ -21,8 +22,18 @@ class Store:
         )
         return Path(path)
 
+    def _require_private(self, api: HfApi) -> None:
+        """The repo id comes from workflow free text; a typo or a public repo would publish every program and label.
+        Repos are never created from code, so a missing repo raises here too."""
+        if self._checked_private:
+            return
+        if api.repo_info(self.repo_id, repo_type="dataset").private is not True:
+            raise RuntimeError(f"refusing to push: dataset repo {self.repo_id} is not private")
+        self._checked_private = True
+
     def push(self, local: Path, path_in_repo: str, message: str) -> None:
         api = HfApi(token=self.token)
+        self._require_private(api)
         local = Path(local)
         if local.is_dir():
             api.upload_folder(

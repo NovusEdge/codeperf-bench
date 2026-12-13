@@ -43,6 +43,26 @@ def test_local_executor_empty_env_and_timeout(tmp_path, monkeypatch):
     assert r.timed_out
 
 
+def test_stdout_flood_is_killed_at_the_cap(tmp_path):
+    flood = ["sh", "-c", "while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"]
+    r = LocalExecutor().run(flood, tmp_path, None, Limits(timeout_s=30, max_stdout_bytes=100_000))
+    assert not r.timed_out and r.returncode != 0
+    assert 100_000 <= len(r.stdout) <= 100_000 and r.wall_s < 10
+
+
+def test_capture_stdout_false_discards_output(tmp_path):
+    r = LocalExecutor().run(["echo", "hi"], tmp_path, None, Limits(timeout_s=5, capture_stdout=False))
+    assert r.returncode == 0 and r.stdout == b""
+
+
+def test_stderr_flood_keeps_only_a_tail(tmp_path):
+    r = LocalExecutor().run(
+        ["sh", "-c", "i=0; while [ $i -lt 20000 ]; do echo err-line >&2; i=$((i+1)); done"],
+        tmp_path, None, Limits(timeout_s=30),
+    )
+    assert r.returncode == 0 and len(r.stderr_tail) <= 2000
+
+
 def test_fingerprint_is_stable_short_hash():
     class Fake:
         def run(self, argv, workdir, stdin, limits, cpu=None):

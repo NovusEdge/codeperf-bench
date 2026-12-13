@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       statements:
-        description: Path in the store of the CodeNet statements parquet (column `text`, as select.yml writes it)
-        default: pilot/tables/statements.parquet
+        description: Path in the store of the parquet with every CodeNet statement (column `text`, the statements_all table select.yml writes)
+        default: pilot/tables/statements_all.parquet
       fresh_dir:
         description: Folder in the store holding the open-model JSON lines
         default: fresh/raw
@@ -16,12 +16,20 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
     outputs:
       shards: ${{ steps.shards.outputs.list }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --frozen
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Pull fresh JSON lines and CodeNet statements
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

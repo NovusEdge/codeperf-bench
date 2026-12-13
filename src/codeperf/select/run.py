@@ -94,11 +94,9 @@ def run_select(
     if cands.empty:
         raise RuntimeError("no candidate pairs: check the PIE test layout and the metadata filter")
 
-    program_keys, statement_ids = wanted_member_names(cands)
-    names = stream_extract(
-        archive, archive_keep(program_keys, statement_ids), raw,
-        max_members=len(program_keys) + len(statement_ids),
-    )
+    program_keys, _ = wanted_member_names(cands)
+    # Every statement is kept (tens of MB) for the novelty filter, so the pass cannot stop early.
+    names = stream_extract(archive, archive_keep(program_keys), raw)
     program_files, statement_files = split_extracted(raw, names)
     sources = {sid: _read(p) for sid, p in program_files.items()}
     html = {pid: _read(p) for pid, p in statement_files.items()}
@@ -124,14 +122,15 @@ def run_select(
         ext = row.lang
         rel = f"programs/{sid}.{ext}"
         src = sources[sid]
-        for folder, text in (("programs", src), ("stripped", strip_comments(src, row.lang))):
+        stripped_src = strip_comments(src, row.lang)
+        for folder, text in (("programs", src), ("stripped", stripped_src)):
             (out / folder).mkdir(exist_ok=True)
             (out / folder / f"{sid}.{ext}").write_text(text)
         program_rows.append(
             Program(
                 program_id=sid, problem_id=row.problem_id, lang=row.lang, source="codenet",
                 user_hash=_user_hash(row.user_id), submitted_at=int(row.date), judge_cpu_ms=int(row.cpu_time),
-                path=rel, n_bytes=len(src.encode()), n_lines=len(src.splitlines()),
+                path=rel, n_bytes=len(stripped_src.encode()), n_lines=len(stripped_src.splitlines()),
             ).model_dump()
         )
     stripped = {r["program_id"]: (out / "stripped" / Path(r["path"]).name).read_text() for r in program_rows}
@@ -158,6 +157,7 @@ def run_select(
     for name, table in (
         ("programs", programs), ("inputs", inputs), ("pairs", pairs),
         ("features", pd.DataFrame(features)), ("statements", statements_table),
+        ("statements_all", pd.DataFrame({"problem_id": list(statements), "text": list(statements.values())})),
     ):
         write_table(table, name, out / "tables")
     n_shards = write_shards(out, programs, inputs, pairs)

@@ -33,6 +33,19 @@ def test_repo_holds_no_dataset_files():
             assert ext == ".py" and f.startswith(ALLOWED_PY_DIRS), f
 
 
+def test_jobs_that_run_the_toolchain_image_can_pull_it():
+    # The GHCR package is private: a job that starts the image without a login fails at `docker pull`.
+    for wf in (REPO / ".github/workflows").glob("*.yml"):
+        for name, job in yaml.safe_load(wf.read_text())["jobs"].items():
+            steps = "\n".join(str(s) for s in job["steps"])
+            uses_image = "--executor docker" in steps or (
+                "codeperf.fresh.inputs prepare" in steps and "--local" not in steps
+            )
+            if uses_image:
+                assert "docker/login-action" in steps, (wf.name, name)
+                assert job.get("permissions", {}).get("packages") == "read", (wf.name, name)
+
+
 def test_workflow_rules():
     for wf in (REPO / ".github/workflows").glob("*.yml"):
         text = wf.read_text()

@@ -194,13 +194,15 @@ def wanted_member_names(candidates: pd.DataFrame) -> tuple[set[tuple[str, str, s
     return keys, set(candidates.problem_id)
 
 
-def archive_keep(program_keys: set[tuple[str, str, str]], statement_ids: set[str]):
+def archive_keep(program_keys: set[tuple[str, str, str]], statement_ids: set[str] | None = None):
+    """statement_ids None keeps every problem statement: the novelty filter needs all of CodeNet's."""
+
     def keep(name: str) -> bool:
         m = _DATA_MEMBER.search(name)
         if m:
             return (m[1], m[2], m[3]) in program_keys
         s = _STATEMENT_MEMBER.search(name)
-        return bool(s) and s[1] in statement_ids
+        return bool(s) and (statement_ids is None or s[1] in statement_ids)
 
     return keep
 
