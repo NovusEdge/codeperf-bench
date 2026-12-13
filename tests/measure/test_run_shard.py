@@ -118,7 +118,7 @@ def test_wall_mode_calls_measure_wall_pair_and_resumes(tmp_path, monkeypatch):
                 program_id=pid,
                 input_id=i.input_id,
                 method="wall",
-                machine="x",
+                machine=kw["machine"],
                 status="ok",
                 instr=None,
                 d1_miss=None,
