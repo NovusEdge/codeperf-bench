@@ -26,7 +26,7 @@ def test_program_argv_py_pins_hash_seed():
         "env",
         "PYTHONHASHSEED=0",
         "python3",
-        "-I",
+        "-s",
         "-S",
         "x.py",
     ]

@@ -19,3 +19,8 @@ def test_argv_enables_cache_sim():
         and "--cache-sim=yes" in a
         and a[-1] == "./a.out"
     )
+
+
+def test_env_prefix_wraps_valgrind():
+    a = cachegrind_argv(["env", "PYTHONHASHSEED=0", "python3", "x.py"], "cg.out")
+    assert a[:3] == ["env", "PYTHONHASHSEED=0", "valgrind"] and a[-2:] == ["python3", "x.py"]
