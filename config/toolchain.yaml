@@ -1,0 +1,4 @@
+image: ghcr.io/novusedge/codeperf-toolchain
+digest: null
+versions: {}
+cxxflags: "-O2 -std=gnu++17"

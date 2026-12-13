@@ -4,12 +4,25 @@ import yaml
 
 from codeperf.schema import REPO
 
-SOURCE_EXT = {".cpp", ".cc", ".cxx", ".c", ".py", ".in", ".out", ".txt", ".parquet", ".jsonl"}
+SOURCE_EXT = {
+    ".cpp",
+    ".cc",
+    ".cxx",
+    ".c",
+    ".py",
+    ".in",
+    ".out",
+    ".txt",
+    ".parquet",
+    ".jsonl",
+}
 ALLOWED_PY_DIRS = ("src/", "tests/", "gpu/")
 
 
 def tracked():
-    return subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
+    return subprocess.run(
+        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
+    ).stdout.split()
 
 
 def test_repo_holds_no_dataset_files():
@@ -24,8 +37,12 @@ def test_workflow_rules():
     for wf in (REPO / ".github/workflows").glob("*.yml"):
         text = wf.read_text()
         doc = yaml.safe_load(text)
-        triggers = doc.get(True) or doc.get("on")  # PyYAML reads the bare key `on` as True
-        assert "upload-artifact" not in text and "pull_request_target" not in text, wf.name
+        triggers = doc.get(True) or doc.get(
+            "on"
+        )  # PyYAML reads the bare key `on` as True
+        assert "upload-artifact" not in text and "pull_request_target" not in text, (
+            wf.name
+        )
         for job in doc["jobs"].values():
             assert job["runs-on"] in ("ubuntu-latest", "ubuntu-24.04"), wf.name
         if wf.name != "test.yml" and wf.name != "image.yml":

@@ -13,3 +13,19 @@ jobs:
       - run: uv sync --frozen
       - run: uv run pytest -m "not toolchain and not torch"
       - run: uv run ruff check
+
+  toolchain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: docker
+          load: true
+          tags: codeperf-toolchain:ci
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - run: uv run pytest -m toolchain -v
+        env:
+          CODEPERF_IMAGE: codeperf-toolchain:ci
