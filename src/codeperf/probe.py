@@ -160,7 +160,7 @@ def _fit_cli(a: argparse.Namespace) -> None:
     print(out.to_string(index=False))
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("extract")
@@ -174,7 +174,11 @@ def main() -> None:
     f.add_argument("--feats", type=Path, required=True)
     f.add_argument("--labels", type=Path, required=True)
     f.add_argument("--out", type=Path)
-    a = ap.parse_args()
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    a = build_parser().parse_args(argv)
     _extract_cli(a) if a.cmd == "extract" else _fit_cli(a)
 
 

@@ -11,6 +11,7 @@ from typing import Literal
 
 import pandas as pd
 
+from codeperf import layout
 from codeperf.measure.cachegrind import cachegrind_argv, parse_cachegrind
 from codeperf.measure.check import expected_by_majority, outputs_match
 from codeperf.measure.exec import (
@@ -376,14 +377,10 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     machine = a.machine or ("gh" if a.mode == "cachegrind" else "daytona")
-    # Replay runs go to their own directory: labels keep the last run per (input, method), so a
-    # replay mixed into the primary directory would silently replace it.
-    subdir = "wall-replay" if machine == "gh-replay" else a.mode
-    name = Path(a.shard).name
-    prefix = (
-        a.prefix if a.prefix is not None else str(Path(a.shard).parent.parent)
-    ).strip("./")
-    run_path = f"{prefix + '/' if prefix else ''}runs/{subdir}/{name}.parquet"
+    name = layout.shard_name(a.shard)
+    files_prefix = layout.shard_prefix(a.shard)
+    runs_prefix = a.prefix.strip("./") if a.prefix is not None else files_prefix
+    run_path = layout.runs_path(runs_prefix, a.mode, machine, name)
 
     with tempfile.TemporaryDirectory() as tmp:
         work = a.work or Path(tmp)
@@ -400,14 +397,7 @@ def main(argv: list[str] | None = None) -> None:
 
             store = Store(a.store)
             store.pull([f"{a.shard}/**"], pulled)
-            listed = json.loads(manifest.read_text())
-            files = [p["path"] for p in listed.get("programs", [])]
-            files += [
-                i[k]
-                for i in listed.get("inputs", [])
-                for k in ("path", "expected_path")
-                if i.get(k)
-            ]
+            files = layout.manifest_files(files_prefix, json.loads(manifest.read_text()))
             store.pull(files, pulled)
             if store.exists(run_path):  # a rerun resumes from the pushed file
                 store.pull([run_path], work / "prev")
@@ -419,7 +409,7 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 ex = LocalExecutor()
             run_shard(
-                manifest, root, a.mode, ex, out, workers=a.workers, machine=machine
+                manifest, root / files_prefix, a.mode, ex, out, workers=a.workers, machine=machine
             )
         if a.store and a.stage in ("all", "push"):
             if not out.exists():
@@ -427,7 +417,7 @@ def main(argv: list[str] | None = None) -> None:
                 return
             from codeperf.store import Store
 
-            Store(a.store).push(out, run_path, f"runs {subdir} {name}")
+            Store(a.store).push(out, run_path, f"runs {a.mode} {machine} {name}")
 
 
 if __name__ == "__main__":

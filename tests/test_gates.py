@@ -1,3 +1,4 @@
+
 import json
 
 import pandas as pd
@@ -11,6 +12,7 @@ from codeperf.gates import (
     gate2,
     gate3_deferred,
     gate4_provisional,
+    gh_runs_table,
     main,
     measurement_cost,
     projection,
@@ -89,11 +91,22 @@ def test_projection_scales_linearly():
     assert p["total"]["prompt_tokens"] == p["m"]["prompt_tokens"]
 
 
-def test_measurement_cost(tmp_path):
+def test_measurement_cost_reads_what_the_daytona_launcher_writes(tmp_path):
+    from codeperf.remote.daytona import _Budget
+
     ledger = tmp_path / "d.jsonl"
-    ledger.write_text(json.dumps({"minutes": 30}) + "\n" + json.dumps({"minutes": 90}) + "\n")
-    c = measurement_cost(pd.DataFrame({"minutes": [10.0, 20.0]}), ledger, 60)
-    assert c["runner_minutes_per_pair"] == 0.5 and c["sandbox_minutes_per_pair"] == 2.0
+    budget = _Budget(ledger, cap_hours=10)
+    for key in (0, 1):
+        budget.start(key)
+        budget._live[key] -= 3600 * (0.5 if key == 0 else 1.5)  # pretend the sandbox ran that long
+        budget.finish(key, {"shard": f"s{key}", "toolchain_path": "script", "image": "img"})
+    gh = gh_runs_table([
+        {"name": "measure", "startedAt": "2026-12-13T10:00:00Z", "completedAt": "2026-12-13T10:10:00Z"},
+        {"name": "measure", "startedAt": "2026-12-13T10:00:00Z", "completedAt": "2026-12-13T10:20:00Z"},
+        {"name": "running", "startedAt": "2026-12-13T10:00:00Z", "completedAt": "0001-01-01T00:00:00Z"},
+    ])
+    c = measurement_cost(gh, ledger, 60)
+    assert c["runner_minutes_per_pair"] == 0.5 and c["sandbox_minutes_per_pair"] == pytest.approx(2.0, abs=0.01)
     with pytest.raises(ValueError):
         measurement_cost(pd.DataFrame({"minutes": [1.0]}), ledger, 0)
 
@@ -130,3 +143,53 @@ def test_cli_toy_renders_report(tmp_path):
     for heading in ("Exit checklist", "Gates", "Baselines", "Probe", "Projection", "Open questions"):
         assert heading in text
     assert "NOT DECIDED" in text and "full run" in text
+
+
+def test_load_pilot_reads_what_the_gpu_session_and_daytona_launcher_write(tmp_path):
+    import yaml
+
+    from codeperf.gates import load_pilot, render_report
+    from codeperf.remote.daytona import _Budget
+    from codeperf.schema import write_table
+
+    toy = toy_pilot()
+    for name in ("pairs", "programs", "labels", "features", "replay"):
+        write_table(getattr(toy, name), name, tmp_path)
+    s1 = tmp_path / "results" / "s1"
+    (s1 / "scores").mkdir(parents=True)
+    split_of = toy.pairs.set_index("pair_id").split
+    for (model, template), g in toy.preds.groupby(["model", "template"]):
+        for split in ("dev", "test"):
+            part = g[g.pair_id.map(split_of) == split]
+            rows = []
+            for order, flip in (("ab", False), ("ba", True)):
+                p_first = (1 - part.p_a if flip else part.p_a).where(part.p_a.notna())
+                rows.append(pd.DataFrame({"pair_id": part.pair_id, "model": model, "template": template,
+                                          "order": order, "p_first": p_first,
+                                          "parsed": part.p_a.notna()}))
+            if len(part):
+                pd.concat(rows).to_parquet(s1 / "scores" / f"{model}__{template}__{split}.parquet")
+    session_timing = {"wall_s": 30.0, "pairs": 20, "seconds": 12.0, "prompt_tokens": 60000,
+                      "p50_ms": 5.0, "p95_ms": 9.0}
+    timings = {m: {"download": {"wall_s": 90.0}, "score_dev": {"wall_s": 5.0}, "timing": session_timing,
+                   "reasoning_timing": {**session_timing, "mean_tokens": 900.0}}
+               for m in ("toy-small", "toy-gpt-oss")}
+    timings["toy-untimed"] = {"download": {"wall_s": 1.0}}
+    (s1 / "timings.json").write_text(json.dumps(timings))
+    (s1 / "frozen.yaml").write_text(yaml.safe_dump(
+        {m: {"template": "ab", "dev": {"ab": {"auroc": 0.7}}} for m in ("toy-small", "toy-gpt-oss")}))
+    (s1 / "tags").mkdir()
+    toy.tags.to_parquet(s1 / "tags" / "toy-small.parquet")
+    budget = _Budget(tmp_path / "ledgers" / "daytona.jsonl", cap_hours=10)
+    budget.start(0)
+    budget.finish(0, {"shard": "s0"})
+    (tmp_path / "ledgers").mkdir(exist_ok=True)
+    gh_runs_table([{"name": "m", "startedAt": "2026-12-13T10:00:00Z", "completedAt": "2026-12-13T10:30:00Z"}]
+                  ).to_parquet(tmp_path / "ledgers" / "gh_runs.parquet")
+
+    data = load_pilot(tmp_path)
+    assert data.frozen == {"toy-small": "ab", "toy-gpt-oss": "ab"}
+    assert sorted(data.timings) == ["toy-gpt-oss", "toy-small"]
+    assert data.timings["toy-small"]["load_seconds"] == 90.0
+    assert len(data.tags) == len(toy.tags) and data.daytona_ledger is not None
+    assert "Exit checklist" in render_report(data, analyse(data, CFG, n_boot=30), CFG)

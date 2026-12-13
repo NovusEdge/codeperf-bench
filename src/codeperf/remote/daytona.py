@@ -22,8 +22,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from codeperf import layout
 from codeperf.measure.exec import load_toolchain
-from codeperf.schema import REPO
+from codeperf.schema import HOME, REPO
 
 log = logging.getLogger(__name__)
 
@@ -180,9 +181,7 @@ def _run_one(
     shard: str,
     repo: str,
     archive: Path,
-    run_prefix: str,
     machine: str,
-    pull_patterns: list[str],
     shard_timeout_h: float,
     poll_s: float,
     script_mode: bool,
@@ -195,8 +194,9 @@ def _run_one(
         f"mkdir -p {SANDBOX_USER_DIR} {DATA_DIR} && tar -xf /tmp/codeperf.tar -C {SANDBOX_USER_DIR}"
         f" && cd {SANDBOX_USER_DIR} && uv sync --no-dev"
     )
-    out = f"{DATA_DIR}/{run_prefix}/{shard}"
-    pull = " ".join(f"--pattern {shlex.quote(p.format(shard=shard))}" for p in pull_patterns)
+    out = f"{DATA_DIR}/out/{layout.shard_name(shard)}"
+    remote = layout.runs_dir(layout.shard_prefix(shard), "wall", machine)
+    pull = " ".join(f"--pattern {shlex.quote(p)}" for p in layout.pull_patterns(shard))
     sb.exec(
         f"cd {SANDBOX_USER_DIR} && uv run python -m codeperf.remote.shard_io pull"
         f" --repo {shlex.quote(repo)} --local {DATA_DIR} {pull}",
@@ -216,7 +216,7 @@ def _run_one(
     _wait_done(sb, rc, log_file, shard_timeout_h, poll_s)
     sb.exec(
         f"cd {SANDBOX_USER_DIR} && uv run python -m codeperf.remote.shard_io push"
-        f" --repo {shlex.quote(repo)} --local {out} --remote {run_prefix}/{shard}",
+        f" --repo {shlex.quote(repo)} --local {out} --remote {remote}",
         env=token,
     )
 
@@ -227,26 +227,23 @@ def run_wall_shards(
     store_repo: str,
     max_parallel: int = 6,
     cap_hours: float = 40.0,
-    ledger: Path = Path("daytona-ledger.jsonl"),
+    ledger: Path = HOME / "ledgers" / "daytona.jsonl",
     toolchain: str = "auto",
-    run_prefix: str = "runs/wall",
     machine: str = "daytona",
-    pull_patterns: list[str] | None = None,
     shard_timeout_h: float = 4.0,
     poll_s: float = 30.0,
 ) -> None:
     """Measure each shard in its own sandbox; the sandbox is deleted whatever happens.
 
     toolchain: "registry" boots `image`; "script" installs by script; "auto" picks registry
-    when GHCR_USER and GHCR_TOKEN are set, else script. Results go to `run_prefix/<shard>` in
-    the store; use a different `run_prefix` and `machine` for replay runs so they never share
-    a directory with primary runs (the label step lets the last run win).
+    when GHCR_USER and GHCR_TOKEN are set, else script. Shards are repo-relative paths such as
+    `pilot/shards/003`; the layout is in `codeperf.layout`. Pass machine="gh-replay" for replay
+    runs: they then go to `runs/wall-replay`, apart from the primary `runs/wall`.
     """
     if toolchain not in ("auto", "registry", "script"):
         raise ValueError(f"unknown toolchain mode {toolchain!r}")
     login = _registry_login()
     mode = toolchain if toolchain != "auto" else ("registry" if login else "script")
-    patterns = pull_patterns or ["{shard}/*", "programs/**", "inputs/**"]
     budget = _Budget(Path(ledger), cap_hours)
     client = _client()
     archive = _git_archive()
@@ -257,7 +254,7 @@ def run_wall_shards(
         try:
             sb = client.create(image=image, toolchain=mode, registry_login=login)
             _run_one(
-                sb, shard, store_repo, archive, run_prefix, machine, patterns,
+                sb, shard, store_repo, archive, machine,
                 shard_timeout_h, poll_s, mode == "script",
             )  # fmt: skip
         finally:

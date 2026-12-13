@@ -203,7 +203,9 @@ def program_argv(lang: Lang, path: Path) -> list[str]:
     if lang == "cpp":
         return [f"./{path}"]
     # Not -I: it implies -E, which ignores PYTHONHASHSEED, so hash order would differ per run.
-    return ["env", "PYTHONHASHSEED=0", "python3", "-s", "-S", str(path)]
+    # -s -S: no user site and no site-packages. -P: the workdir is not put on sys.path, so a
+    # program cannot import its neighbours (inputs, other programs), as under -I.
+    return ["env", "PYTHONHASHSEED=0", "python3", "-P", "-s", "-S", str(path)]
 
 
 def toolchain_fingerprint(ex: Executor) -> str:

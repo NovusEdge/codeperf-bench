@@ -12,6 +12,7 @@ import yaml
 from codeperf.code import similarity, strip_comments
 from codeperf.features import pair_features
 from codeperf.fetch import fetch_pie, stream_extract
+from codeperf.layout import write_shards
 from codeperf.schema import HOME, REPO, Pair, Program, load_thresholds, write_table
 from codeperf.select.codenet import (
     archive_keep,
@@ -31,7 +32,6 @@ from codeperf.store import Store
 log = logging.getLogger(__name__)
 
 MIN_INPUTS = 3
-PROGRAMS_PER_SHARD = 40
 LANGS = ("cpp", "py")
 
 
@@ -61,31 +61,6 @@ def _drop_unusable(cands: pd.DataFrame, sources: dict[str, str], statements: dic
         if verdict != "ok":
             log.info("dropped pairs %s: %d", verdict, n)
     return cands[cands.verdict == "ok"].drop(columns="verdict").reset_index(drop=True)
-
-
-def _write_shards(out: Path, programs: pd.DataFrame, inputs: pd.DataFrame, pairs: pd.DataFrame) -> int:
-    """Whole problems per shard, so the majority-output check never spans shards."""
-    shards: list[list[str]] = [[]]
-    count = 0
-    for pid, group in programs.groupby("problem_id"):
-        if count >= PROGRAMS_PER_SHARD:
-            shards.append([])
-            count = 0
-        shards[-1].append(pid)
-        count += len(group)
-    for n, problem_ids in enumerate(shards):
-        folder = out / "shards" / f"{n:03d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        in_shard = programs.problem_id.isin(problem_ids)
-        manifest = {
-            "programs": programs[in_shard][["program_id", "lang", "path", "problem_id"]].to_dict("records"),
-            "inputs": inputs[inputs.problem_id.isin(problem_ids)][
-                ["problem_id", "input_id", "path", "expected_path", "n_bytes"]
-            ].to_dict("records"),
-            "pairs": pairs[pairs.problem_id.isin(problem_ids)][["pair_id", "problem_id", "a", "b"]].to_dict("records"),
-        }
-        (folder / "manifest.json").write_text(json.dumps(manifest))
-    return len(shards)
 
 
 def run_select(
@@ -185,7 +160,7 @@ def run_select(
         ("features", pd.DataFrame(features)), ("statements", statements_table),
     ):
         write_table(table, name, out / "tables")
-    n_shards = _write_shards(out, programs, inputs, pairs)
+    n_shards = write_shards(out, programs, inputs, pairs)
     shutil.rmtree(raw, ignore_errors=True)
     counts = {
         "problems": len(chosen), "programs": len(programs), "pairs": len(pairs),

@@ -29,6 +29,8 @@ ROLE_ORDER = ("small", "mid", "large")
 BASE_URL = "http://localhost:8000/v1"
 CONTAINER = "codeperf-vllm"
 TIMING_PAIRS = 20
+FRESH_HALVES = ("first", "second")
+FRESH_PROBLEMS_PER_WRITER = 60
 
 # Hours per job by model role, used only for the dry-run projection (not measured; Task 23
 # replaces them with the real numbers). Missing role means the job costs the same for every role.
@@ -88,20 +90,22 @@ def infer_argv(cfg: dict, model: dict, template: str, split: str, out: Path, **e
 
 
 def external_argv(kind: str, cfg: dict, model: dict, params: dict) -> list[str]:
-    """Commands owned by Tasks 13 to 15; the flags here are the contract those CLIs must meet."""
+    """Commands of Tasks 13 to 15. tests/test_gpu_session.py parses each with the CLI's own parser."""
     name, path = model["name"], f"{cfg['models_dir']}/{model['name']}"
     res = _out(cfg)
     py = [sys.executable, "-m"]
     if kind == "tag":
         return [*py, "codeperf.tag", "--views", cfg["views"], "--base-url", BASE_URL,
-                "--model", name, "--tokenizer", path, "--out", str(res / "tags" / f"{name}.parquet")]
+                "--model", name, "--tokenizer", path, "--answer-prefix", model["answer_prefix"],
+                "--out", str(res / "tags" / f"{name}.parquet")]
     if kind == "fresh_write":
         half = params["half"]
-        return [*py, "codeperf.fresh", "write", "--base-url", BASE_URL, "--model", name,
-                "--tokenizer", path, "--half", half,
+        return [*py, "codeperf.fresh.assemble", "--base-url", BASE_URL, "--model", name,
+                "--n-problems", str(params.get("n_problems", FRESH_PROBLEMS_PER_WRITER)),
+                "--seed", str(FRESH_HALVES.index(half)),
                 "--out", str(res / "fresh" / f"{name}_{half}.jsonl")]
-    return [*py, "codeperf.probe", "extract", "--model", name, "--repo", path,
-            "--views", cfg["views"], "--out", str(res / "probe" / f"{name}.npz")]
+    return [*py, "codeperf.probe", "extract", "--model", path, "--views", cfg["views"],
+            "--answer-prefix", model["answer_prefix"], "--out", str(res / "probe" / f"{name}.npz")]
 
 
 def project_hours(cfg: dict, models: dict[str, dict]) -> float:
@@ -263,16 +267,28 @@ def reasoning_timing(cfg: dict, model: dict) -> dict:
         rows.append({
             "pair_id": view.pair_id, "seconds": time.perf_counter() - t0,
             "completion_tokens": resp["usage"]["completion_tokens"],
+            "prompt_tokens": resp["usage"]["prompt_tokens"],
         })
     out = _out(cfg) / "reasoning" / f"{model['name']}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_parquet(out, index=False)
-    return {"n": len(rows), "mean_tokens": statistics.fmean(r["completion_tokens"] for r in rows)}
+    return {
+        "pairs": len(rows), "seconds": sum(r["seconds"] for r in rows),
+        "prompt_tokens": sum(r["prompt_tokens"] for r in rows),
+        "mean_tokens": statistics.fmean(r["completion_tokens"] for r in rows),
+    }
 
 
 def _latency(path: Path) -> dict:
-    ms = pd.read_parquet(path).latency_ms.dropna()
-    return {"p50_ms": float(ms.quantile(0.5)), "p95_ms": float(ms.quantile(0.95))}
+    rows = pd.read_parquet(path)
+    ms = rows.latency_ms.dropna()
+    # pairs, seconds and prompt_tokens are the shape gates.projection reads. At workers=1 the
+    # summed request latency is the serial generation time; rows hold both orders of each pair.
+    return {
+        "pairs": int(rows.pair_id.nunique()), "seconds": float(ms.sum() / 1000),
+        "prompt_tokens": int(rows.prompt_tokens.sum()),
+        "p50_ms": float(ms.quantile(0.5)), "p95_ms": float(ms.quantile(0.95)),
+    }
 
 
 def run_job(cfg: dict, model: dict, kind: str, params: dict) -> dict:

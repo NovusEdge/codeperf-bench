@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import logging
 from itertools import combinations
@@ -11,6 +10,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from codeperf.fresh.assemble import FreshProblem, parse_problem
+from codeperf.layout import write_shards
 from codeperf.measure.exec import (
     DockerExecutor,
     Executor,
@@ -27,6 +27,7 @@ from codeperf.schema import (
     read_table,
     write_table,
 )
+from codeperf.select.split import assign_split
 
 log = logging.getLogger("codeperf.fresh")
 
@@ -93,11 +94,6 @@ def make_inputs(
     return inputs
 
 
-def assign_split(problem_id: str, dev_share: float = 0.3) -> str:
-    # Same rule as select.split.assign_split (Task 9); swap for the import once both are merged.
-    return "dev" if int(hashlib.sha256(problem_id.encode()).hexdigest(), 16) % 1000 < dev_share * 1000 else "test"
-
-
 def fresh_pairs(programs_ok: pd.DataFrame, max_per_problem: int = 10,
                 rng: np.random.Generator | None = None) -> pd.DataFrame:
     """All pairs within (problem, lang), sampled down to max_per_problem per problem."""
@@ -124,7 +120,7 @@ def fresh_pairs(programs_ok: pd.DataFrame, max_per_problem: int = 10,
 
 def _prepare(args) -> None:
     cfg = load_thresholds()
-    corpus = pd.read_parquet(args.statements)["statement"].tolist()
+    corpus = pd.read_parquet(args.statements)["text"].tolist()
     rows = [json.loads(line) for f in sorted(Path(args.fresh).glob("*.jsonl"))
             for line in f.read_text().splitlines()]
     tc = load_toolchain()
@@ -158,20 +154,23 @@ def _prepare(args) -> None:
                 path.write_text(p.pop("text"))
                 p.pop("intended_edit", None)
                 programs.append(p)
-    write_table(pd.DataFrame(programs), "fresh_programs", root)
-    write_table(pd.DataFrame(inputs), "fresh_inputs", root)
+    write_table(pd.DataFrame(programs), "fresh_programs", root / "tables")
+    write_table(pd.DataFrame(inputs), "fresh_inputs", root / "tables")
+    if programs:
+        no_pairs = pd.DataFrame(columns=["pair_id", "problem_id", "a", "b"])
+        counts["shards"] = write_shards(root, pd.DataFrame(programs), pd.DataFrame(inputs), no_pairs)
     print(json.dumps(counts))
 
 
 def _pairs(args) -> None:
     root = Path(args.root)
-    programs = read_table("fresh_programs", root)
+    programs = read_table("fresh_programs", root / "tables")
     runs = pd.concat(pd.read_parquet(f) for f in sorted(Path(args.runs).glob("*.parquet")))
     runs = runs[runs.method.isin(["check", "cachegrind"])]
     ok_ids = set(runs.groupby("program_id").status.agg(lambda s: (s == "ok").all()).loc[lambda s: s].index)
     ok = programs[programs.program_id.isin(ok_ids)]
     pairs = fresh_pairs(ok, rng=np.random.default_rng(args.seed))
-    write_table(pairs, "fresh_pairs", root)
+    write_table(pairs, "fresh_pairs", root / "tables")
     print(json.dumps({"programs": len(programs), "programs_ok": len(ok), "pairs": len(pairs)}))
 
 
@@ -180,7 +179,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(required=True)
     p = sub.add_parser("prepare", help="novelty filter, then generator and reference inputs")
     p.add_argument("--fresh", required=True, help="folder of fresh-slice JSON lines")
-    p.add_argument("--statements", required=True, help="parquet with a `statement` column")
+    p.add_argument("--statements", required=True, help="parquet with a `text` column")
     p.add_argument("--out", default=str(HOME / "fresh"))
     p.add_argument("--image", help="toolchain image; default is the pinned digest")
     p.add_argument("--local", action="store_true", help="LocalExecutor, for hosts already isolated")

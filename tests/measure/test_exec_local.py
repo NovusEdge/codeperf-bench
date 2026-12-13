@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 from codeperf.measure.exec import (
@@ -26,6 +27,7 @@ def test_program_argv_py_pins_hash_seed():
         "env",
         "PYTHONHASHSEED=0",
         "python3",
+        "-P",
         "-s",
         "-S",
         "x.py",
@@ -50,3 +52,24 @@ def test_fingerprint_is_stable_short_hash():
 
     fp = toolchain_fingerprint(Fake())
     assert fp == toolchain_fingerprint(Fake()) and len(fp) == 12
+
+
+def test_python_program_gets_empty_env_and_no_site_packages(tmp_path, monkeypatch):
+    # Covers what `python3 -I` used to give: no inherited env, no user site, no site-packages,
+    # no sibling imports. Only PYTHONHASHSEED is added, by program_argv itself.
+    monkeypatch.setenv("HF_TOKEN", "secret-value")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    (tmp_path / "neighbour.py").write_text("MARK = 1\n")
+    (tmp_path / "probe.py").write_text(
+        "import os, sys\n"
+        "print(sorted(os.environ))\n"
+        "print(sys.flags.no_user_site, sys.flags.no_site, 'site' in sys.modules)\n"
+        "try:\n    import neighbour\n    print('neighbour:importable')\n"
+        "except ImportError:\n    print('neighbour:blocked')\n"
+    )
+    r = LocalExecutor().run(program_argv("py", Path("probe.py")), tmp_path, None, Limits(timeout_s=10))
+    env_line, flags_line, neighbour_line = r.stdout.decode().splitlines()
+    # LC_CTYPE is set by CPython's own locale coercion.
+    assert set(ast.literal_eval(env_line)) <= {"PATH", "PYTHONHASHSEED", "LC_CTYPE"}
+    assert flags_line == "1 1 False"
+    assert neighbour_line == "neighbour:blocked"

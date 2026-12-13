@@ -53,3 +53,41 @@ def test_failing_or_hanging_generator_drops_the_problem(tmp_path):
 def test_failing_reference_drops_the_problem(tmp_path):
     bad_ref = _problem("def gen(size, seed):\n    return '1\\n'\n", ref="raise SystemExit(1)\n")
     assert make_inputs(bad_ref, LocalExecutor(), sizes=(10,), workdir=tmp_path) == []
+
+
+def test_prepare_reads_select_statements_and_writes_shared_layout(tmp_path):
+    import json
+
+    from codeperf import layout
+    from codeperf.fresh.assemble import parse_problem, parse_variants
+    from codeperf.fresh.inputs import main
+
+    good = {"title": "t", "statement": "Rotate a ring of lanterns by k steps and report the order.",
+            "input_format": "f", "constraints": "c",
+            "generator_py": "def gen(size, seed):\n    return f'{size}\\n'\n", "reference_py": "print(input())\n"}
+    variants = parse_variants({"variants": [
+        {"lang": "py", "intended_edit": "naive", "source": "print(input())\n"},
+        {"lang": "py", "intended_edit": "io_method", "source": "import sys\nprint(sys.stdin.read().strip())\n"},
+    ]}, "w001")
+    row = {"slot": 0, "writer": "w", "problem_id": "w001", "status": "ok", "reason": "",
+           "problem": parse_problem(good).model_dump(), "programs": [p.model_dump() for p in variants]}
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw/w.jsonl").write_text(json.dumps(row) + "\n")
+    # Task 9's statements table has `text` and `input_desc`, not `statement`.
+    pd.DataFrame({"problem_id": ["p1"], "text": ["Add two integers."], "input_desc": ["x"]}).to_parquet(
+        tmp_path / "statements.parquet")
+    out = tmp_path / "prepared"
+    main(["prepare", "--fresh", str(tmp_path / "raw"), "--statements", str(tmp_path / "statements.parquet"),
+          "--out", str(out), "--local"])
+    manifest = json.loads((out / "shards/000/manifest.json").read_text())
+    assert len(manifest["programs"]) == 2 and len(manifest["inputs"]) == 4
+    for f in layout.manifest_files("", manifest):
+        assert (out / f).exists(), f
+    assert all(p["path"].startswith("programs/") for p in manifest["programs"])
+
+
+def test_split_rule_is_the_select_modules():
+    from codeperf.fresh import inputs
+    from codeperf.select import split
+
+    assert inputs.assign_split is split.assign_split

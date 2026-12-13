@@ -114,3 +114,20 @@ def test_sandbox_wrapper_raises_on_nonzero_exit():
     )
     with pytest.raises(RuntimeError, match="bad"):
         daytona._Sandbox(raw, None).exec("x")
+
+
+def test_shard_path_drives_pull_patterns_and_runs_directory(fake, tmp_path):
+    fake.fail_run = False
+    daytona.run_wall_shards(
+        ["pilot/shards/003"], "img", "o/r", max_parallel=1, ledger=tmp_path / "l.jsonl", poll_s=0,
+        machine="gh-replay",
+    )
+    cmds = [e[1] for e in fake.log if e[0] == "exec"]
+    pull = next(c for c in cmds if "shard_io pull" in c)
+    for pattern in ("pilot/shards/003/**", "pilot/programs/**", "pilot/inputs/**"):
+        assert f"--pattern '{pattern}'" in pull
+    run = next(c for c in cmds if "measure.run" in c)
+    assert "--shard pilot/shards/003" in run and "--machine gh-replay" in run
+    push = next(c for c in cmds if "shard_io push" in c)
+    assert "--remote pilot/runs/wall-replay" in push and "--local ~/codeperf-data/out/003" in push
+    assert "--out ~/codeperf-data/out/003" in run

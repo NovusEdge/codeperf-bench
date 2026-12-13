@@ -20,12 +20,16 @@ prints the job order and the projected hours against the 4 h cap.
 
 ## Job contracts owned by other tasks
 
-`tag`, `fresh_write` and `probe_extract` shell out to CLIs that Tasks 13 to 15 provide. The
-flags the session passes:
+`tag`, `fresh_write` and `probe_extract` shell out to the CLIs below (a test parses the
+session's argv with each CLI's own parser):
 
-- `python -m codeperf.tag --views F --base-url U --model NAME --tokenizer DIR --out FILE.parquet`
-- `python -m codeperf.fresh write --base-url U --model NAME --tokenizer DIR --half first|second --out FILE.jsonl`
-- `python -m codeperf.probe extract --model NAME --repo DIR --views F --out FILE.npz` (vLLM is stopped first)
+- `python -m codeperf.tag --views F --base-url U --model NAME --tokenizer DIR --answer-prefix S --out FILE.parquet`
+- `python -m codeperf.fresh.assemble --base-url U --model NAME --n-problems N --seed 0|1 --out FILE.jsonl`
+  (`{fresh_write: {half: first|second, n_problems: N}}`; the half sets the seed, N defaults to 60)
+- `python -m codeperf.probe extract --model DIR --views F --answer-prefix S --out FILE.npz` (vLLM is stopped first)
+
+Results land in `results/s1/` as `scores/`, `tags/`, `fresh/`, `probe/`, `frozen.yaml` and
+`timings.json`; `codeperf.gates.load_pilot` reads them from there once copied under CODEPERF_HOME.
 
 ## Models
 

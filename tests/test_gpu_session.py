@@ -116,3 +116,31 @@ def test_freeze_picks_best_dev_auroc_and_appends(tmp_path):
     frozen = yaml.safe_load((tmp_path / "r" / "frozen.yaml").read_text())
     assert frozen["gpt-oss-20b"]["template"] == "digit"
     assert set(frozen["gpt-oss-20b"]["dev"]) == {"ab", "digit"}
+
+
+def test_external_jobs_call_the_real_clis(tmp_path):
+    from codeperf import probe, tag
+    from codeperf.fresh import assemble
+    from codeperf.gpu_session import external_argv
+
+    cfg = yaml.safe_load(JOBS.read_text())
+    models = load_models()
+    parsers = {"tag": tag.build_parser(), "fresh_write": assemble.build_parser()}
+    for step in cfg["steps"]:
+        model = models[step["model"]]
+        for job in step["jobs"]:
+            kind, params = next(iter(job.items())) if isinstance(job, dict) else (job, {})
+            if kind not in ("tag", "fresh_write", "probe_extract"):
+                continue
+            argv = external_argv(kind, cfg, model, params or {})
+            assert argv[1] == "-m"
+            args = argv[3:]
+            if kind == "probe_extract":
+                a = probe.build_parser().parse_args(args)
+                assert a.cmd == "extract" and a.model.endswith(model["name"])
+                assert a.answer_prefix == model["answer_prefix"]
+            else:
+                a = parsers[kind].parse_args(args)  # SystemExit on an unknown flag
+                assert a.model == model["name"]
+            assert argv[2] == {"tag": "codeperf.tag", "fresh_write": "codeperf.fresh.assemble",
+                               "probe_extract": "codeperf.probe"}[kind]

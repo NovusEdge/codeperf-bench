@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 import html
 import json
@@ -239,6 +240,36 @@ def agreement(model: dict, human: dict) -> dict:
         "agreement": sum(x == y for x, y in zip(m, h, strict=True)) / len(keys),
         "kappa": float(cohen_kappa_score(m, h)),
     }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="codeperf.tag", description="Edit-type tags for every pair in a views file")
+    ap.add_argument("--views", type=Path, required=True)
+    ap.add_argument("--base-url", required=True)
+    ap.add_argument("--model", required=True, help="served model name")
+    ap.add_argument("--tokenizer", required=True, help="tokenizer directory")
+    ap.add_argument("--answer-prefix", default="")
+    ap.add_argument("--workers", type=int, default=32)
+    ap.add_argument("--out", type=Path, required=True)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    a = build_parser().parse_args(argv)
+    from transformers import AutoTokenizer  # box only; not a laptop dependency
+
+    from codeperf.infer.client import Scorer
+
+    tok = AutoTokenizer.from_pretrained(a.tokenizer)
+    df = pd.read_parquet(a.views)
+    fields = PairView.__dataclass_fields__
+    views = [PairView(**{k: r[k] for k in fields}) for r in df.to_dict("records")]
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    tag_job(views, Scorer(a.base_url, a.model, tok), tok, a.out, a.answer_prefix, workers=a.workers)
+
+
+if __name__ == "__main__":
+    main()
 
 
 __all__ = ["EDIT_TYPES", "agreement", "build_tag_prompt", "render_check_page", "stratified_sample", "tag_job"]

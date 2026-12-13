@@ -1,3 +1,4 @@
+import argparse
 import ast
 import json
 import os
@@ -96,7 +97,7 @@ def parse_variants(obj: dict, problem_id: str) -> list[FreshProgram]:
                 user_hash=None,
                 submitted_at=None,
                 judge_cpu_ms=None,
-                path=f"fresh/{problem_id}/{program_id}.{EXT[lang]}",
+                path=f"programs/{problem_id}/{program_id}.{EXT[lang]}",
                 n_bytes=len(text.encode()),
                 n_lines=text.count("\n") + (not text.endswith("\n")),
                 text=text,
@@ -187,3 +188,23 @@ def fresh_write_job(base_url: str, model: str, n_problems: int, out: Path, seed:
             for fut in futures:
                 fut.cancel()
     return out
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="codeperf.fresh.assemble", description="Write fresh-slice problems")
+    ap.add_argument("--base-url", required=True, help="OpenAI-compatible URL including /v1")
+    ap.add_argument("--model", required=True, help="served model name")
+    ap.add_argument("--n-problems", type=int, default=60)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--out", type=Path, required=True, help="JSON-lines file; rerunning resumes")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    a = build_parser().parse_args(argv)
+    fresh_write_job(a.base_url, a.model, a.n_problems, a.out, a.seed, workers=a.workers)
+
+
+if __name__ == "__main__":
+    main()

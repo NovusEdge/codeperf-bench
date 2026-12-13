@@ -4,15 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       statements:
-        description: Path in the store of the CodeNet statements parquet (column `statement`)
-        default: statements/statements.parquet
+        description: Path in the store of the CodeNet statements parquet (column `text`, as select.yml writes it)
+        default: pilot/tables/statements.parquet
       fresh_dir:
         description: Folder in the store holding the open-model JSON lines
         default: fresh/raw
 
+env:
+  PREFIX: fresh/prepared
+
 jobs:
   prepare:
     runs-on: ubuntu-24.04
+    outputs:
+      shards: ${{ steps.shards.outputs.list }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -41,5 +46,87 @@ jobs:
           from pathlib import Path;
           from codeperf.store import Store;
           Store(os.environ['STORE']).push(Path('work'), 'fresh/prepared', 'fresh slice: prepared programs and inputs')"
-  # Next: shard the prepared programs and run the cachegrind and correctness steps of measure.yml
-  # (Task 10), then `python -m codeperf.fresh.inputs pairs --runs ...` to build the fresh pairs.
+      - name: List shards
+        id: shards
+        run: echo "list=$(ls work/shards | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  # The steps below are measure.yml's with mode=cachegrind; a reusable-workflow call would put a
+  # `uses:` job here, which the repo guard (every job has runs-on) rejects.
+  cachegrind:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 350
+    strategy:
+      max-parallel: 20
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.shards) }}
+    env:
+      STORE: ${{ vars.CODEPERF_STORE || 'NovusEdge/codeperf-private' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the toolchain image by digest
+        run: |
+          IMAGE=$(uv run python -c "from codeperf.measure.exec import load_toolchain as t; c = t(); print(c['image'] + '@' + c['digest'])")
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+      # HF_TOKEN is set on the pull and push steps only. The run step executes untrusted programs.
+      - name: Pull shard
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run python -m codeperf.measure.run --stage pull --work "$RUNNER_TEMP/w"
+          --shard "$PREFIX/shards/${{ matrix.shard }}" --mode cachegrind --executor docker --store "$STORE"
+      - name: Measure
+        run: >
+          uv run python -m codeperf.measure.run --stage run --work "$RUNNER_TEMP/w"
+          --shard "$PREFIX/shards/${{ matrix.shard }}" --mode cachegrind --executor docker --image "${IMAGE#*@}"
+      - name: Push runs
+        if: always()
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run python -m codeperf.measure.run --stage push --work "$RUNNER_TEMP/w"
+          --shard "$PREFIX/shards/${{ matrix.shard }}" --mode cachegrind --executor docker --store "$STORE"
+
+  pairs:
+    needs: cachegrind
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - name: Pull programs table and cachegrind runs
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          STORE: ${{ vars.CODEPERF_STORE || 'NovusEdge/codeperf-private' }}
+        run: >
+          uv run python -c "
+          import os;
+          from pathlib import Path;
+          from codeperf.store import Store;
+          Store(os.environ['STORE']).pull(['fresh/prepared/tables/fresh_programs.parquet', 'fresh/prepared/runs/cachegrind/*.parquet'], Path('in'))"
+      - name: Build fresh pairs
+        run: >
+          uv run python -m codeperf.fresh.inputs pairs
+          --root in/fresh/prepared --runs in/fresh/prepared/runs/cachegrind
+      - name: Push fresh pairs
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          STORE: ${{ vars.CODEPERF_STORE || 'NovusEdge/codeperf-private' }}
+        run: >
+          uv run python -c "
+          import os;
+          from pathlib import Path;
+          from codeperf.store import Store;
+          Store(os.environ['STORE']).push(Path('in/fresh/prepared/tables/fresh_pairs.parquet'), 'fresh/prepared/tables/fresh_pairs.parquet', 'fresh slice: pairs')"

@@ -1,5 +1,6 @@
 import argparse
 import json
+import subprocess
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -20,6 +21,7 @@ from codeperf.baselines import (
     shorter_is_faster,
     spec_meta,
 )
+from codeperf.infer.run import combine_orders
 from codeperf.metrics import (
     accuracy,
     apply_temperature,
@@ -197,17 +199,28 @@ def projection(timings: dict, n_pairs: int = 3000, models: list[str] | None = No
     return out
 
 
+def gh_runs_table(jobs: list[dict]) -> pd.DataFrame:
+    """One row per finished job from `gh run view RUN --json jobs` entries (started/completed)."""
+    rows = []
+    for j in jobs:
+        if not j.get("completedAt") or j["completedAt"].startswith("0001"):
+            continue
+        start, end = (pd.Timestamp(j[k]) for k in ("startedAt", "completedAt"))
+        rows.append({"job": j["name"], "minutes": (end - start).total_seconds() / 60})
+    return pd.DataFrame(rows, columns=["job", "minutes"])
+
+
 def measurement_cost(gh_runs: pd.DataFrame, daytona_ledger: Path, n_kept: int) -> dict:
     """Runner and sandbox minutes per kept pair.
 
-    gh_runs needs a `minutes` column, one row per job. The Daytona ledger is JSON lines with a
-    `minutes` field per sandbox session (the shape Tasks 8 and 21 should write).
+    gh_runs needs a `minutes` column, one row per job (see `gh_runs_table`). The Daytona ledger
+    is the JSON lines `remote.daytona.run_wall_shards` appends, one per sandbox with `hours`.
     """
     if n_kept <= 0:
         raise ValueError("n_kept must be positive")
     runner = float(gh_runs["minutes"].sum())
     lines = Path(daytona_ledger).read_text().splitlines()
-    sandbox = float(sum(json.loads(line)["minutes"] for line in lines if line.strip()))
+    sandbox = 60 * float(sum(json.loads(line)["hours"] for line in lines if line.strip()))
     return {
         "runner_minutes": runner, "sandbox_minutes": sandbox, "n_kept": n_kept,
         "runner_minutes_per_pair": runner / n_kept,
@@ -587,6 +600,26 @@ def toy_pilot(seed: int = 0) -> PilotData:
     )
 
 
+def _gate_timings(raw: dict | None) -> dict | None:
+    """gpu_session's timings.json as `projection` reads it: models without a timing job are
+    dropped and the download wall time becomes `load_seconds`."""
+    if raw is None:
+        return None
+    out = {}
+    for model, jobs in raw.items():
+        if "timing" not in jobs:
+            continue
+        out[model] = {"timing": jobs["timing"], "load_seconds": jobs.get("download", {}).get("wall_s", 0.0)}
+        if "reasoning_timing" in jobs:
+            out[model]["reasoning_timing"] = jobs["reasoning_timing"]
+    return out or None
+
+
+def _session_tags(s1: Path) -> pd.DataFrame | None:
+    files = sorted((s1 / "tags").glob("*.parquet"))
+    return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True) if files else None
+
+
 def load_pilot(root: Path) -> PilotData:
     """Read the pilot inputs from CODEPERF_HOME. Missing optional inputs stay None."""
     s1 = root / "results" / "s1"
@@ -594,16 +627,10 @@ def load_pilot(root: Path) -> PilotData:
     def optional_table(name):
         return read_table(name, root) if (root / f"{name}.parquet").exists() else None
 
-    preds = pd.concat([pd.read_parquet(p) for p in sorted((s1 / "predictions").glob("*.parquet"))],
-                      ignore_index=True)
-    raw = None
-    if "p_a" not in preds.columns:
-        from codeperf.infer.run import (
-            combine_orders,  # box-era module, imported only when needed
-        )
-
-        raw = preds
-        preds = combine_orders(raw)
+    # gpu_session writes raw per-order rows as scores/<model>__<template>__<dev|test>.parquet.
+    score_files = sorted(p for split in ("dev", "test") for p in (s1 / "scores").glob(f"*__{split}.parquet"))
+    raw = pd.concat([pd.read_parquet(p) for p in score_files], ignore_index=True)
+    preds = combine_orders(raw)
 
     def read_json(path: Path):
         return json.loads(path.read_text()) if path.exists() else None
@@ -617,15 +644,30 @@ def load_pilot(root: Path) -> PilotData:
         labels=read_table("labels", root), features=read_table("features", root),
         preds=preds, raw=raw,
         **({} if replay is None else {"replay": replay}),
-        frozen=yaml.safe_load(frozen.read_text()) if frozen.exists() else {},
-        timings=read_json(s1 / "timings.json"), tag=read_json(root / "tagcheck" / "agreement.json"),
-        tags=optional_table("tags"),
+        frozen={m: v["template"] for m, v in yaml.safe_load(frozen.read_text()).items()} if frozen.exists() else {},
+        timings=_gate_timings(read_json(s1 / "timings.json")), tag=read_json(root / "tagcheck" / "agreement.json"),
+        tags=optional_table("tags") if (root / "tags.parquet").exists() else _session_tags(s1),
         probe=pd.read_parquet(s1 / "probe.parquet") if (s1 / "probe.parquet").exists() else None,
         gh_runs=pd.read_parquet(gh) if gh.exists() else None,
         daytona_ledger=ledger if ledger.exists() else None,
         fresh_labels=optional_table("labels_fresh"),
         fresh_source=(s1 / "fresh_source.txt").read_text().strip() if (s1 / "fresh_source.txt").exists() else None,
     )
+
+
+def _write_gh_ledger(repo: str, workflows: list[str], root: Path) -> None:
+    def gh(*args: str):
+        out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+        return json.loads(out)
+
+    jobs = []
+    for wf in workflows:
+        for run in gh("run", "list", "-R", repo, "-w", wf, "-L", "500", "--json", "databaseId"):
+            jobs += gh("run", "view", str(run["databaseId"]), "-R", repo, "--json", "jobs")["jobs"]
+    out = root / "ledgers" / "gh_runs.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    gh_runs_table(jobs).to_parquet(out, index=False)
+    print(f"wrote {out.name}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -636,7 +678,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--root", type=Path, default=HOME)
     p.add_argument("--toy", action="store_true", help="render from synthetic tables")
     p.add_argument("--n-boot", type=int, default=2000)
+    g = sub.add_parser("gh-ledger", help="write ledgers/gh_runs.parquet from finished GitHub Actions runs")
+    g.add_argument("--repo", required=True)
+    g.add_argument("--workflow", action="append", help="default: measure.yml and fresh.yml")
+    g.add_argument("--root", type=Path, default=HOME)
     args = parser.parse_args(argv)
+    if args.cmd == "gh-ledger":
+        _write_gh_ledger(args.repo, args.workflow or ["measure.yml", "fresh.yml"], args.root)
+        return
 
     cfg = load_thresholds()
     data = toy_pilot() if args.toy else load_pilot(args.root)
