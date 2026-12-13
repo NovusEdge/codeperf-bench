@@ -3,3 +3,6 @@ results/
 .venv/
 __pycache__/
 .env
+.worktrees/
+*.parquet
+codeperf-data/

@@ -1,0 +1,17 @@
+min_ratio: 1.2
+near_dup: 0.98
+max_pairs_per_problem: 10
+gate1_agree: 0.95
+replay_agree: 0.95
+tag_agree: 0.85
+buckets: [[1.2, 2], [2, 5], [5, null]]
+gate4_margin_points: 5
+contamination_margin_points: 5
+stop_points: 3
+stop_pct: 70
+go_points: 8
+go_ece: 0.15
+targets:
+  acc_2x: 0.80
+  ece: 0.10
+  p95_ms: 100
