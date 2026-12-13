@@ -31,6 +31,9 @@ CONTAINER = "codeperf-vllm"
 TIMING_PAIRS = 20
 FRESH_HALVES = ("first", "second")
 FRESH_PROBLEMS_PER_WRITER = 60
+# Top-level timings.json entry with the box hours used so far; gates._gate_timings ignores it
+# because it holds no `timing` job.
+SESSION_KEY = "_session"
 
 # Hours per job by model role, used only for the dry-run projection (not measured; Task 23
 # replaces them with the real numbers). Missing role means the job costs the same for every role.
@@ -74,6 +77,10 @@ def server_argv(cfg: dict, model: dict) -> list[str]:
         "-p", "8000:8000", "-v", f"{cfg['models_dir']}:{cfg['models_dir']}",
         cfg["image"], "--model", f"{cfg['models_dir']}/{model['name']}",
         "--served-model-name", model["name"], *model["vllm_args"],
+        # vLLM V1 reports logprobs from before the allowed_token_ids mask by default, so the
+        # top 20 would not contain the answer options. The container exits if v0.35.0 rejects
+        # the flag, which vllm_server turns into a startup failure.
+        "--logprobs-mode", "processed_logprobs",
     ]
 
 
@@ -117,6 +124,15 @@ def project_hours(cfg: dict, models: dict[str, dict]) -> float:
             hours += SERVER_START_HOURS[role]
         hours += sum(JOB_HOURS[k].get(role, 0.0) for k, _ in jobs)
     return hours
+
+
+def step_hours(model: dict, todo: list[tuple[str, dict]], downloaded: bool) -> float:
+    """Projected hours of the jobs still to run for one step, on the same estimates as project_hours."""
+    role = model["role"]
+    hours = 0.0 if downloaded else DOWNLOAD_HOURS_TOTAL * model["size_gb"] / DOWNLOAD_GB_TOTAL
+    if any(k in SERVER_JOBS for k, _ in todo):
+        hours += SERVER_START_HOURS[role]
+    return hours + sum(JOB_HOURS[k].get(role, 0.0) for k, _ in todo)
 
 
 def validate(cfg: dict, models: dict[str, dict]) -> None:
@@ -332,6 +348,12 @@ def smoke(cfg: dict, model: dict) -> None:
         raise SystemExit(f"smoke failed: {int((~rows.parsed).sum())} unparsed rows for {model['name']}")
     if np.allclose(rows.p_first, 0.5):
         raise SystemExit(f"smoke failed: every probability is 0.5 for {model['name']}")
+    saturated = float(((rows.p_first == 0.0) | (rows.p_first == 1.0)).mean())
+    if saturated > 0.5:
+        raise SystemExit(
+            f"smoke failed: {saturated:.0%} of probabilities are exactly 0 or 1 for {model['name']}; "
+            "the logprobs probably come from before the allowed_token_ids mask"
+        )
 
 
 def job_key(kind: str, params: dict) -> str:
@@ -348,8 +370,17 @@ def main(jobs: Path, dry_run: bool = False, smoke_only: bool = False) -> None:
     timings_path = _out(cfg) / "timings.json"
     timings = _read_json(timings_path)
 
+    # Hours of earlier runs of this session; a rerun after a spot reclaim keeps counting against
+    # the cap. The partial job that a reclaim interrupts is lost from the count.
+    earlier_hours = timings.get(SESSION_KEY, {}).get("hours", 0.0)
+    started = time.monotonic()
+
+    def used_hours() -> float:
+        return earlier_hours + (time.monotonic() - started) / 3600
+
     def record(model: str, key: str, entry: dict) -> None:
         timings.setdefault(model, {})[key] = entry
+        timings[SESSION_KEY] = {"hours": used_hours()}
         _write_json(timings_path, timings)
 
     def timed_job(model: dict, kind: str, params: dict) -> None:
@@ -357,7 +388,6 @@ def main(jobs: Path, dry_run: bool = False, smoke_only: bool = False) -> None:
         extra = run_job(cfg, model, kind, params)
         record(model["name"], job_key(kind, params), {"wall_s": time.monotonic() - t0, **extra})
 
-    started = time.monotonic()
     for step in cfg["steps"]:
         model = models[step["model"]]
         name = model["name"]
@@ -365,6 +395,16 @@ def main(jobs: Path, dry_run: bool = False, smoke_only: bool = False) -> None:
         need_smoke = name == cfg["smoke"] and "smoke" not in timings.get(name, {})
         if not todo and not need_smoke:
             continue
+        projected = step_hours(model, todo, downloaded="download" in timings.get(name, {}))
+        if used_hours() + projected > cfg["cap_hours"]:
+            probe_only = bool(todo) and all(k == "probe_extract" for k, _ in todo)
+            if probe_only:
+                print(f"cap: skipping probe_extract for {name} ({used_hours():.2f} h used, "
+                      f"{projected:.2f} h projected, cap {cfg['cap_hours']:.1f} h)")
+                continue
+            print(f"cap: stopping before {name} ({used_hours():.2f} h used, "
+                  f"{projected:.2f} h projected, cap {cfg['cap_hours']:.1f} h)")
+            break
         t0 = time.monotonic()
         download(cfg, model)
         record(name, "download", {"wall_s": time.monotonic() - t0})
@@ -384,7 +424,7 @@ def main(jobs: Path, dry_run: bool = False, smoke_only: bool = False) -> None:
                 timed_job(model, kind, params)
         if smoke_only:
             return
-    print(f"wall hours this run {(time.monotonic() - started) / 3600:.2f}")
+    print(f"wall hours this run {(time.monotonic() - started) / 3600:.2f}; session {used_hours():.2f}")
 
 
 if __name__ == "__main__":

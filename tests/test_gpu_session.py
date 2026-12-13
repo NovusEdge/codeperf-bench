@@ -1,7 +1,11 @@
+import json
+from contextlib import contextmanager
+
 import pandas as pd
 import pytest
 import yaml
 
+from codeperf import gpu_session
 from codeperf.gpu_session import (
     JOB_KINDS,
     dev_stats,
@@ -144,3 +148,81 @@ def test_external_jobs_call_the_real_clis(tmp_path):
                 assert a.model == model["name"]
             assert argv[2] == {"tag": "codeperf.tag", "fresh_write": "codeperf.fresh.assemble",
                                "probe_extract": "codeperf.probe"}[kind]
+
+
+def test_server_serves_processed_logprobs():
+    cfg = yaml.safe_load(JOBS.read_text())
+    for m in load_models().values():
+        argv = server_argv(cfg, m)
+        assert argv[argv.index("--logprobs-mode") + 1] == "processed_logprobs"
+
+
+def _smoke_cfg(tmp_path, rows):
+    out = tmp_path / "r" / "smoke" / "qwen3-0.6b.parquet"
+
+    def fake_run(argv, check):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"parsed": True, "p_first": rows}).to_parquet(out)
+
+    return {"results": str(tmp_path / "r"), "views": "v", "models_dir": "/m"}, fake_run
+
+
+def test_smoke_fails_when_probabilities_are_saturated(tmp_path, monkeypatch):
+    model = load_models()["qwen3-0.6b"]
+    cfg, fake_run = _smoke_cfg(tmp_path, [0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.3, 0.8, 1.0, 0.0])
+    monkeypatch.setattr(gpu_session.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit, match="exactly 0 or 1"):
+        gpu_session.smoke(cfg, model)
+    cfg, fake_run = _smoke_cfg(tmp_path, [0.2, 0.9, 0.7, 0.1, 0.35, 0.6, 0.3, 0.8, 0.95, 0.05])
+    monkeypatch.setattr(gpu_session.subprocess, "run", fake_run)
+    gpu_session.smoke(cfg, model)
+
+
+def _session_jobs(tmp_path, steps, cap_hours, earlier_hours):
+    res = tmp_path / "r"
+    res.mkdir(exist_ok=True)
+    (res / "timings.json").write_text(json.dumps({"_session": {"hours": earlier_hours}}))
+    jobs = tmp_path / "jobs.yaml"
+    jobs.write_text(yaml.safe_dump({
+        "image": "img", "models_dir": "/m", "results": str(res), "views": "v", "labels": "l",
+        "cap_hours": cap_hours, "smoke": "qwen3-0.6b", "steps": steps}))
+    return jobs
+
+
+@pytest.fixture
+def fake_box(monkeypatch):
+    ran, downloaded = [], []
+
+    @contextmanager
+    def server(cfg, model):
+        yield
+
+    monkeypatch.setattr(gpu_session, "download", lambda cfg, m: downloaded.append(m["name"]))
+    monkeypatch.setattr(gpu_session, "vllm_server", server)
+    monkeypatch.setattr(gpu_session, "smoke", lambda cfg, m: None)
+    monkeypatch.setattr(gpu_session, "run_job", lambda cfg, m, k, p: ran.append((m["name"], k)) or {})
+    return ran, downloaded
+
+
+def test_cap_drops_probe_steps_first(tmp_path, fake_box):
+    ran, downloaded = fake_box
+    steps = [{"model": "qwen3-0.6b", "jobs": ["score_dev"]},
+             {"model": "qwen3-4b", "jobs": ["probe_extract"]}]
+    # 3.9 h used of 4.0: the score step (about 0.07 h) fits, the probe step (about 0.09 h) does not.
+    main(_session_jobs(tmp_path, steps, 4.0, 3.92))
+    assert ran == [("qwen3-0.6b", "score_dev")] and downloaded == ["qwen3-0.6b"]
+    assert json.loads((tmp_path / "r" / "timings.json").read_text())["_session"]["hours"] >= 3.9
+
+
+def test_cap_stops_before_a_scoring_step(tmp_path, fake_box):
+    ran, downloaded = fake_box
+    steps = [{"model": "qwen3-0.6b", "jobs": ["score_dev"]},
+             {"model": "qwen3-4b", "jobs": ["score_dev"]}]
+    main(_session_jobs(tmp_path, steps, 4.0, 3.99))
+    assert ran == [] and downloaded == []
+
+
+def test_session_hours_carry_across_reruns(tmp_path, fake_box):
+    steps = [{"model": "qwen3-0.6b", "jobs": ["score_dev"]}]
+    main(_session_jobs(tmp_path, steps, 4.0, 1.0))
+    assert json.loads((tmp_path / "r" / "timings.json").read_text())["_session"]["hours"] >= 1.0

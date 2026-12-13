@@ -26,12 +26,27 @@ def _save_atomic(path: Path, arrays: dict) -> None:
     os.replace(tmp, path)
 
 
+def num_hidden_layers(config) -> int:
+    """Multimodal configs (Qwen3.5 checkpoints) keep the language model's depth in `text_config`."""
+    return getattr(config, "text_config", config).num_hidden_layers
+
+
+def _load_model(repo: str, dtype):
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
+
+    try:
+        return AutoModelForCausalLM.from_pretrained(repo, dtype=dtype)
+    except (ValueError, KeyError):
+        # A multimodal config that has no causal-LM mapping loads through its conditional class.
+        return AutoModelForImageTextToText.from_pretrained(repo, dtype=dtype)
+
+
 def extract(repo: str, items: list[tuple[str, str, str]], layer_fracs=LAYER_FRACS,
             out: Path = Path("features.npz"), batch: int = 8, device: str = "cuda") -> Path:
     """items are (pair_id, order, prompt). Hidden-state indices are int(frac * n_layers),
     where index 0 is the embedding output. Reruns skip (pair_id, order) rows already saved."""
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoTokenizer
 
     out = Path(out)
     done: dict[str, np.ndarray] = {}
@@ -48,8 +63,8 @@ def extract(repo: str, items: list[tuple[str, str, str]], layer_fracs=LAYER_FRAC
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     dtype = torch.bfloat16 if device == "cuda" else torch.float32
-    model = AutoModelForCausalLM.from_pretrained(repo, dtype=dtype).to(device).eval()
-    n_layers = model.config.num_hidden_layers
+    model = _load_model(repo, dtype).to(device).eval()
+    n_layers = num_hidden_layers(model.config)
     layers = sorted({int(f * n_layers) for f in layer_fracs})
 
     ids, orders = [], []
