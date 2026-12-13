@@ -39,3 +39,16 @@ dev = [
     "respx>=0.23.1",
     "ruff>=0.17.7",
 ]
+# CI and boxes only; never `uv sync --group gpu` on the laptop.
+gpu = [
+    "torch",
+    "transformers",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
